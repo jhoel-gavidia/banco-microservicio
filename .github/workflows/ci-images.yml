@@ -35,9 +35,30 @@ jobs:
           java-version: '21'
           cache: maven
 
+      - name: Cache Maven wrapper distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('**/.mvn/wrapper/maven-wrapper.properties') }}
+
+      - name: Bootstrap Maven wrapper
+        working-directory: ${{ matrix.module }}
+        shell: bash
+        run: |
+          chmod +x mvnw
+          for attempt in 1 2 3 4 5; do
+            if ./mvnw -v; then
+              exit 0
+            fi
+            echo "Maven wrapper download failed (attempt ${attempt}/5); retrying in $((attempt * 5))s"
+            sleep $((attempt * 5))
+          done
+          echo "Maven wrapper could not be downloaded after 5 attempts" >&2
+          exit 1
+
       - name: Run tests
         working-directory: ${{ matrix.module }}
-        run: chmod +x mvnw && ./mvnw -B -ntp test
+        run: ./mvnw -B -ntp test
 
       - name: Set image metadata
         id: meta
