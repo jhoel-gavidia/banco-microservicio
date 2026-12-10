@@ -6,6 +6,7 @@ import java.util.UUID;
 
 public record AccountSummaryResponse(
         UUID id,
+        UUID customerId,
         String currency,
         Status status
 ) {

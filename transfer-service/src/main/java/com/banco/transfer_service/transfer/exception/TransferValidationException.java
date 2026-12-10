@@ -37,6 +37,16 @@ public class TransferValidationException extends RuntimeException {
         );
     }
 
+    public static TransferValidationException sourceAccountNotFound(UUID accountId) {
+        return new TransferValidationException(
+                HttpStatus.NOT_FOUND,
+                "account-not-found",
+                "Account not found",
+                "Source account " + accountId + " was not found for this customer",
+                accountId
+        );
+    }
+
     public static TransferValidationException accountNotActive(
             String role,
             UUID accountId,

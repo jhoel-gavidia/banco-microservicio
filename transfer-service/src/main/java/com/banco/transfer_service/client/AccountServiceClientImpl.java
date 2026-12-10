@@ -1,6 +1,5 @@
 package com.banco.transfer_service.client;
 
-import com.banco.transfer_service.client.dto.AccountInfo;
 import com.banco.transfer_service.client.dto.AccountMovementInfo;
 import com.banco.transfer_service.client.dto.AccountSummary;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -18,7 +17,6 @@ import java.util.UUID;
 @Component
 public class AccountServiceClientImpl implements AccountServiceClient {
 
-    private static final String CUSTOMER_HEADER = "X-Customer-Id";
     private static final String IDEMPOTENCY_HEADER = "Idempotency-Key";
 
     private final RestClient restClient;
@@ -30,28 +28,6 @@ public class AccountServiceClientImpl implements AccountServiceClient {
     ) {
         this.restClient = restClient;
         this.resilience = resilience;
-    }
-
-    @Override
-    public AccountInfo getAccount(UUID accountId, UUID customerId) {
-        return resilience.call(() -> {
-            try {
-                AccountInfo account = restClient.get()
-                        .uri("/api/v1/accounts/{accountId}", accountId)
-                        .header(CUSTOMER_HEADER, customerId.toString())
-                        .retrieve()
-                        .body(AccountInfo.class);
-
-                if (account == null) {
-                    throw new IllegalStateException("Empty response from account-service");
-                }
-                return account;
-            } catch (RestClientResponseException ex) {
-                throw translate(ex, accountId);
-            } catch (ResourceAccessException ex) {
-                throw unavailable(ex);
-            }
-        });
     }
 
     @Override
@@ -78,35 +54,28 @@ public class AccountServiceClientImpl implements AccountServiceClient {
     @Override
     public AccountMovementInfo withdraw(
             UUID accountId,
-            UUID customerId,
             BigDecimal amount,
             String currency,
             String reference,
             String idempotencyKey
     ) {
-        return move(
-                "withdrawals", accountId, customerId, amount, currency, reference, idempotencyKey
-        );
+        return move("withdrawals", accountId, amount, currency, reference, idempotencyKey);
     }
 
     @Override
     public AccountMovementInfo deposit(
             UUID accountId,
-            UUID customerId,
             BigDecimal amount,
             String currency,
             String reference,
             String idempotencyKey
     ) {
-        return move(
-                "deposits", accountId, customerId, amount, currency, reference, idempotencyKey
-        );
+        return move("deposits", accountId, amount, currency, reference, idempotencyKey);
     }
 
     private AccountMovementInfo move(
             String operation,
             UUID accountId,
-            UUID customerId,
             BigDecimal amount,
             String currency,
             String reference,
@@ -122,7 +91,6 @@ public class AccountServiceClientImpl implements AccountServiceClient {
             try {
                 AccountMovementInfo movement = restClient.post()
                         .uri("/api/v1/accounts/{accountId}/{operation}", accountId, operation)
-                        .header(CUSTOMER_HEADER, customerId.toString())
                         .header(IDEMPOTENCY_HEADER, idempotencyKey)
                         .contentType(MediaType.APPLICATION_JSON)
                         .body(body)

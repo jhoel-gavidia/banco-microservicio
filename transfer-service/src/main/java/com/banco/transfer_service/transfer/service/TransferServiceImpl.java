@@ -1,7 +1,6 @@
 package com.banco.transfer_service.transfer.service;
 
 import com.banco.transfer_service.client.AccountServiceClient;
-import com.banco.transfer_service.client.dto.AccountInfo;
 import com.banco.transfer_service.client.dto.AccountSummary;
 import com.banco.transfer_service.correlation.CorrelationContext;
 import com.banco.transfer_service.idempotency.IdempotencyService;
@@ -63,9 +62,10 @@ public class TransferServiceImpl implements TransferService {
             throw TransferValidationException.sameAccount(request.sourceAccountId());
         }
 
-        AccountInfo source = accountServiceClient.getAccount(
-                request.sourceAccountId(), customer.customerId()
+        AccountSummary source = accountServiceClient.getAccountSummary(
+                request.sourceAccountId()
         );
+        validateSourceOwnership(source, customer);
         validateAccount("Source", source.id(), source.currency(), source.status(), money);
 
         AccountSummary target = accountServiceClient.getAccountSummary(
@@ -133,6 +133,13 @@ public class TransferServiceImpl implements TransferService {
                 : repository.findAllByCustomerIdOrderByCreatedAtDesc(customer.customerId());
 
         return transfers.stream().map(mapper::toResponse).toList();
+    }
+
+    private void validateSourceOwnership(AccountSummary source, CustomerContext customer) {
+        if (!customer.admin() && !customer.customerId().equals(source.customerId())) {
+            // Do not reveal whether the account exists but belongs to someone else.
+            throw TransferValidationException.sourceAccountNotFound(source.id());
+        }
     }
 
     private void validateAccount(
