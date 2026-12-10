@@ -167,7 +167,6 @@ public class TransferOrchestrator {
     private void debit(TransferData data) {
         accountServiceClient.withdraw(
                 data.sourceAccountId(),
-                data.customerId(),
                 data.amount().getAmount(),
                 data.amount().getCurrency(),
                 data.reference(),
@@ -179,7 +178,6 @@ public class TransferOrchestrator {
     private void credit(TransferData data) {
         accountServiceClient.deposit(
                 data.targetAccountId(),
-                data.customerId(),
                 data.amount().getAmount(),
                 data.amount().getCurrency(),
                 data.reference(),
@@ -191,7 +189,6 @@ public class TransferOrchestrator {
     private void compensate(TransferData data) {
         accountServiceClient.deposit(
                 data.sourceAccountId(),
-                data.customerId(),
                 data.amount().getAmount(),
                 data.amount().getCurrency(),
                 refundReference(data.reference()),

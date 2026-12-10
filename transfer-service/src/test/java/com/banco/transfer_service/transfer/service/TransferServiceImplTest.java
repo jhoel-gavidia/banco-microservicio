@@ -2,7 +2,6 @@ package com.banco.transfer_service.transfer.service;
 
 import com.banco.transfer_service.client.AccountServiceClient;
 import com.banco.transfer_service.client.AccountServiceException;
-import com.banco.transfer_service.client.dto.AccountInfo;
 import com.banco.transfer_service.client.dto.AccountSummary;
 import com.banco.transfer_service.correlation.CorrelationContext;
 import com.banco.transfer_service.idempotency.IdempotencyService;
@@ -50,6 +49,7 @@ import static org.mockito.Mockito.when;
 class TransferServiceImplTest {
 
     private static final UUID CUSTOMER_ID = UUID.randomUUID();
+    private static final UUID OTHER_CUSTOMER_ID = UUID.randomUUID();
     private static final UUID SOURCE = UUID.randomUUID();
     private static final UUID TARGET = UUID.randomUUID();
     private static final UUID TRANSFER_ID = UUID.randomUUID();
@@ -145,13 +145,13 @@ class TransferServiceImplTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Idempotency-Key header is required");
 
-        verify(accountServiceClient, never()).getAccount(any(UUID.class), any(UUID.class));
+        verify(accountServiceClient, never()).getAccountSummary(any(UUID.class));
         verify(repository, never()).saveAndFlush(any(Transfer.class));
     }
 
     @Test
-    void create_whenSourceAccountIsNotOwned_propagatesAccountServiceError() {
-        when(accountServiceClient.getAccount(SOURCE, CUSTOMER_ID)).thenThrow(
+    void create_whenSourceAccountLookupFails_propagatesAccountServiceError() {
+        when(accountServiceClient.getAccountSummary(SOURCE)).thenThrow(
                 new AccountServiceException(
                         HttpStatus.NOT_FOUND, SOURCE, "Not Found", "{\"detail\":\"missing\"}"
                 )
@@ -166,12 +166,50 @@ class TransferServiceImplTest {
     }
 
     @Test
+    void create_whenSourceBelongsToAnotherCustomer_rejectsWithoutReservingKey() {
+        when(accountServiceClient.getAccountSummary(SOURCE)).thenReturn(
+                new AccountSummary(SOURCE, OTHER_CUSTOMER_ID, "EUR", "ACTIVE")
+        );
+
+        assertThatThrownBy(() -> transferService.create(request(), customer, KEY))
+                .isInstanceOf(TransferValidationException.class)
+                .hasMessageContaining("was not found for this customer");
+
+        verify(idempotencyService, never()).begin(any(UUID.class), anyString(), anyString());
+        verify(repository, never()).saveAndFlush(any(Transfer.class));
+    }
+
+    @Test
+    void create_asAdmin_canTransferFromAnotherCustomersAccount() {
+        CustomerContext admin = new CustomerContext(CUSTOMER_ID, true);
+        when(accountServiceClient.getAccountSummary(SOURCE)).thenReturn(
+                new AccountSummary(SOURCE, OTHER_CUSTOMER_ID, "EUR", "ACTIVE")
+        );
+        when(accountServiceClient.getAccountSummary(TARGET)).thenReturn(
+                new AccountSummary(TARGET, OTHER_CUSTOMER_ID, "EUR", "ACTIVE")
+        );
+        when(idempotencyService.begin(eq(CUSTOMER_ID), eq(KEY), anyString()))
+                .thenReturn(Optional.empty());
+        when(repository.saveAndFlush(any(Transfer.class))).thenAnswer(invocation -> {
+            Transfer transfer = invocation.getArgument(0);
+            ReflectionTestUtils.setField(transfer, "id", TRANSFER_ID);
+            return transfer;
+        });
+        when(mapper.toResponse(any(Transfer.class))).thenReturn(response(TRANSFER_ID));
+        when(objectMapper.writeValueAsString(any())).thenReturn("stored-body");
+
+        TransferResponse result = transferService.create(request(), admin, KEY);
+
+        assertThat(result.id()).isEqualTo(TRANSFER_ID);
+        verify(idempotencyService).begin(eq(CUSTOMER_ID), eq(KEY), anyString());
+    }
+
+    @Test
     void create_whenSourceAndTargetAreTheSame_rejectsWithoutRemoteCalls() {
         assertThatThrownBy(() -> transferService.create(request(SOURCE), customer, KEY))
                 .isInstanceOf(TransferValidationException.class)
                 .hasMessageContaining("must be different");
 
-        verify(accountServiceClient, never()).getAccount(any(UUID.class), any(UUID.class));
         verify(accountServiceClient, never()).getAccountSummary(any(UUID.class));
         verify(idempotencyService, never()).begin(any(UUID.class), anyString(), anyString());
         verify(repository, never()).saveAndFlush(any(Transfer.class));
@@ -179,8 +217,8 @@ class TransferServiceImplTest {
 
     @Test
     void create_whenSourceIsNotActive_rejectsBeforeReservingIdempotencyKey() {
-        when(accountServiceClient.getAccount(SOURCE, CUSTOMER_ID)).thenReturn(
-                new AccountInfo(SOURCE, "ES91", "EUR", BigDecimal.TEN, "BLOCKED")
+        when(accountServiceClient.getAccountSummary(SOURCE)).thenReturn(
+                new AccountSummary(SOURCE, CUSTOMER_ID, "EUR", "BLOCKED")
         );
 
         assertThatThrownBy(() -> transferService.create(request(), customer, KEY))
@@ -188,15 +226,14 @@ class TransferServiceImplTest {
                 .hasMessageContaining("Source account")
                 .hasMessageContaining("BLOCKED");
 
-        verify(accountServiceClient, never()).getAccountSummary(any(UUID.class));
         verify(idempotencyService, never()).begin(any(UUID.class), anyString(), anyString());
         verify(repository, never()).saveAndFlush(any(Transfer.class));
     }
 
     @Test
     void create_whenSourceCurrencyDiffers_rejectsBeforeReservingIdempotencyKey() {
-        when(accountServiceClient.getAccount(SOURCE, CUSTOMER_ID)).thenReturn(
-                new AccountInfo(SOURCE, "ES91", "USD", BigDecimal.TEN, "ACTIVE")
+        when(accountServiceClient.getAccountSummary(SOURCE)).thenReturn(
+                new AccountSummary(SOURCE, CUSTOMER_ID, "USD", "ACTIVE")
         );
 
         assertThatThrownBy(() -> transferService.create(request(), customer, KEY))
@@ -205,7 +242,6 @@ class TransferServiceImplTest {
                 .hasMessageContaining("USD")
                 .hasMessageContaining("EUR");
 
-        verify(accountServiceClient, never()).getAccountSummary(any(UUID.class));
         verify(idempotencyService, never()).begin(any(UUID.class), anyString(), anyString());
         verify(repository, never()).saveAndFlush(any(Transfer.class));
     }
@@ -214,7 +250,7 @@ class TransferServiceImplTest {
     void create_whenTargetIsNotActive_rejectsBeforeReservingIdempotencyKey() {
         stubSource();
         when(accountServiceClient.getAccountSummary(TARGET)).thenReturn(
-                new AccountSummary(TARGET, "EUR", "CLOSED")
+                new AccountSummary(TARGET, OTHER_CUSTOMER_ID, "EUR", "CLOSED")
         );
 
         assertThatThrownBy(() -> transferService.create(request(), customer, KEY))
@@ -230,7 +266,7 @@ class TransferServiceImplTest {
     void create_whenTargetCurrencyDiffers_rejectsBeforeReservingIdempotencyKey() {
         stubSource();
         when(accountServiceClient.getAccountSummary(TARGET)).thenReturn(
-                new AccountSummary(TARGET, "USD", "ACTIVE")
+                new AccountSummary(TARGET, OTHER_CUSTOMER_ID, "USD", "ACTIVE")
         );
 
         assertThatThrownBy(() -> transferService.create(request(), customer, KEY))
@@ -305,13 +341,13 @@ class TransferServiceImplTest {
     private void stubClient() {
         stubSource();
         when(accountServiceClient.getAccountSummary(TARGET)).thenReturn(
-                new AccountSummary(TARGET, "EUR", "ACTIVE")
+                new AccountSummary(TARGET, OTHER_CUSTOMER_ID, "EUR", "ACTIVE")
         );
     }
 
     private void stubSource() {
-        when(accountServiceClient.getAccount(SOURCE, CUSTOMER_ID)).thenReturn(
-                new AccountInfo(SOURCE, "ES91", "EUR", BigDecimal.TEN, "ACTIVE")
+        when(accountServiceClient.getAccountSummary(SOURCE)).thenReturn(
+                new AccountSummary(SOURCE, CUSTOMER_ID, "EUR", "ACTIVE")
         );
     }
 

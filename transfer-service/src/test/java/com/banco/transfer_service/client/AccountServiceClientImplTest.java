@@ -1,6 +1,5 @@
 package com.banco.transfer_service.client;
 
-import com.banco.transfer_service.client.dto.AccountInfo;
 import com.banco.transfer_service.client.dto.AccountMovementInfo;
 import com.banco.transfer_service.client.dto.AccountSummary;
 import org.junit.jupiter.api.BeforeEach;
@@ -52,44 +51,28 @@ class AccountServiceClientImplTest {
     }
 
     @Test
-    void getAccount_sendsCustomerHeaderAndReturnsAccount() {
-        server.expect(requestTo("http://account-service/api/v1/accounts/" + ACCOUNT_ID))
-                .andExpect(header("X-Customer-Id", CUSTOMER_ID.toString()))
-                .andRespond(withSuccess(
-                        "{\"id\":\"" + ACCOUNT_ID + "\",\"number\":\"ES91\",\"currency\":\"EUR\","
-                                + "\"balance\":\"10.00\",\"status\":\"ACTIVE\"}",
-                        MediaType.APPLICATION_JSON
-                ));
-
-        AccountInfo account = client.getAccount(ACCOUNT_ID, CUSTOMER_ID);
-
-        assertThat(account.id()).isEqualTo(ACCOUNT_ID);
-        assertThat(account.currency()).isEqualTo("EUR");
-        server.verify();
-    }
-
-    @Test
     void getAccountSummary_callsInternalEndpointWithoutCustomerHeader() {
         server.expect(requestTo("http://account-service/api/v1/internal/accounts/" + ACCOUNT_ID))
                 .andExpect(headerDoesNotExist("X-Customer-Id"))
                 .andRespond(withSuccess(
-                        "{\"id\":\"" + ACCOUNT_ID + "\",\"currency\":\"EUR\","
-                                + "\"status\":\"ACTIVE\"}",
+                        "{\"id\":\"" + ACCOUNT_ID + "\",\"customerId\":\"" + CUSTOMER_ID
+                                + "\",\"currency\":\"EUR\",\"status\":\"ACTIVE\"}",
                         MediaType.APPLICATION_JSON
                 ));
 
         AccountSummary summary = client.getAccountSummary(ACCOUNT_ID);
 
         assertThat(summary.id()).isEqualTo(ACCOUNT_ID);
+        assertThat(summary.customerId()).isEqualTo(CUSTOMER_ID);
         assertThat(summary.currency()).isEqualTo("EUR");
         assertThat(summary.status()).isEqualTo("ACTIVE");
         server.verify();
     }
 
     @Test
-    void withdraw_sendsIdempotencyKeyAndMovementBody() {
+    void withdraw_sendsIdempotencyKeyAndMovementBodyWithoutCustomerHeader() {
         server.expect(requestTo("http://account-service/api/v1/accounts/" + ACCOUNT_ID + "/withdrawals"))
-                .andExpect(header("X-Customer-Id", CUSTOMER_ID.toString()))
+                .andExpect(headerDoesNotExist("X-Customer-Id"))
                 .andExpect(header("Idempotency-Key", "transfer-1-debit"))
                 .andExpect(jsonPath("$.amount").value(25.00))
                 .andExpect(jsonPath("$.currency").value("EUR"))
@@ -102,7 +85,7 @@ class AccountServiceClientImplTest {
                 ));
 
         AccountMovementInfo movement = client.withdraw(
-                ACCOUNT_ID, CUSTOMER_ID, new BigDecimal("25.00"), "EUR", "TRX-1", "transfer-1-debit"
+                ACCOUNT_ID, new BigDecimal("25.00"), "EUR", "TRX-1", "transfer-1-debit"
         );
 
         assertThat(movement.type()).isEqualTo("DEBIT");
@@ -111,8 +94,9 @@ class AccountServiceClientImplTest {
     }
 
     @Test
-    void deposit_sendsIdempotencyKeyAndMovementBody() {
+    void deposit_sendsIdempotencyKeyAndMovementBodyWithoutCustomerHeader() {
         server.expect(requestTo("http://account-service/api/v1/accounts/" + ACCOUNT_ID + "/deposits"))
+                .andExpect(headerDoesNotExist("X-Customer-Id"))
                 .andExpect(header("Idempotency-Key", "transfer-1-credit"))
                 .andExpect(jsonPath("$.currency").value("EUR"))
                 .andRespond(withSuccess(
@@ -123,7 +107,7 @@ class AccountServiceClientImplTest {
                 ));
 
         AccountMovementInfo movement = client.deposit(
-                ACCOUNT_ID, CUSTOMER_ID, new BigDecimal("25.00"), "EUR", "TRX-1", "transfer-1-credit"
+                ACCOUNT_ID, new BigDecimal("25.00"), "EUR", "TRX-1", "transfer-1-credit"
         );
 
         assertThat(movement.type()).isEqualTo("CREDIT");
@@ -131,13 +115,13 @@ class AccountServiceClientImplTest {
     }
 
     @Test
-    void getAccount_whenBusinessError_returnsAccountServiceException() {
-        server.expect(requestTo("http://account-service/api/v1/accounts/" + ACCOUNT_ID))
+    void getAccountSummary_whenBusinessError_returnsAccountServiceException() {
+        server.expect(requestTo("http://account-service/api/v1/internal/accounts/" + ACCOUNT_ID))
                 .andRespond(withStatus(HttpStatus.NOT_FOUND)
                         .contentType(MediaType.APPLICATION_PROBLEM_JSON)
                         .body("{\"detail\":\"not found\"}"));
 
-        assertThatThrownBy(() -> client.getAccount(ACCOUNT_ID, CUSTOMER_ID))
+        assertThatThrownBy(() -> client.getAccountSummary(ACCOUNT_ID))
                 .isInstanceOf(AccountServiceException.class)
                 .hasMessageContaining("404")
                 .hasFieldOrPropertyWithValue("accountId", ACCOUNT_ID);
@@ -145,35 +129,35 @@ class AccountServiceClientImplTest {
     }
 
     @Test
-    void getAccount_whenServerError_returnsUnavailableException() {
-        server.expect(requestTo("http://account-service/api/v1/accounts/" + ACCOUNT_ID))
+    void getAccountSummary_whenServerError_returnsUnavailableException() {
+        server.expect(requestTo("http://account-service/api/v1/internal/accounts/" + ACCOUNT_ID))
                 .andRespond(withServerError());
 
-        assertThatThrownBy(() -> client.getAccount(ACCOUNT_ID, CUSTOMER_ID))
+        assertThatThrownBy(() -> client.getAccountSummary(ACCOUNT_ID))
                 .isInstanceOf(AccountServiceUnavailableException.class)
                 .hasMessageContaining("500");
         server.verify();
     }
 
     @Test
-    void getAccount_whenConnectionFails_returnsUnavailableException() {
-        server.expect(requestTo("http://account-service/api/v1/accounts/" + ACCOUNT_ID))
+    void getAccountSummary_whenConnectionFails_returnsUnavailableException() {
+        server.expect(requestTo("http://account-service/api/v1/internal/accounts/" + ACCOUNT_ID))
                 .andRespond(request -> {
                     throw new ResourceAccessException("connection refused");
                 });
 
-        assertThatThrownBy(() -> client.getAccount(ACCOUNT_ID, CUSTOMER_ID))
+        assertThatThrownBy(() -> client.getAccountSummary(ACCOUNT_ID))
                 .isInstanceOf(AccountServiceUnavailableException.class)
                 .hasMessageContaining("unreachable");
         server.verify();
     }
 
     @Test
-    void getAccount_whenBodyIsEmpty_throwsIllegalState() {
-        server.expect(requestTo("http://account-service/api/v1/accounts/" + ACCOUNT_ID))
+    void getAccountSummary_whenBodyIsEmpty_throwsIllegalState() {
+        server.expect(requestTo("http://account-service/api/v1/internal/accounts/" + ACCOUNT_ID))
                 .andRespond(withSuccess());
 
-        assertThatThrownBy(() -> client.getAccount(ACCOUNT_ID, CUSTOMER_ID))
+        assertThatThrownBy(() -> client.getAccountSummary(ACCOUNT_ID))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Empty response");
         server.verify();
