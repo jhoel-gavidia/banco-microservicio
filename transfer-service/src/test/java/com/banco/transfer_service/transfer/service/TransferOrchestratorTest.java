@@ -92,13 +92,13 @@ class TransferOrchestratorTest {
             correlationInClient.set(CorrelationContext.current());
             return null;
         }).when(client).withdraw(any(UUID.class), any(UUID.class), any(BigDecimal.class),
-                anyString(), anyString());
+                anyString(), anyString(), anyString());
 
         orchestrator.processPending();
 
         assertThat(transfer.getStatus()).isEqualTo(TransferStatus.DEBITED);
         verify(client).withdraw(
-                SOURCE, CUSTOMER_ID, AMOUNT, "TRX-1",
+                SOURCE, CUSTOMER_ID, AMOUNT, "EUR", "TRX-1",
                 "transfer-" + TRANSFER_ID + "-debit"
         );
         assertThat(correlationInClient.get()).isEqualTo(CORRELATION);
@@ -119,7 +119,7 @@ class TransferOrchestratorTest {
 
         assertThat(transfer.getStatus()).isEqualTo(TransferStatus.COMPLETED);
         verify(client).deposit(
-                TARGET, CUSTOMER_ID, AMOUNT, "TRX-1",
+                TARGET, CUSTOMER_ID, AMOUNT, "EUR", "TRX-1",
                 "transfer-" + TRANSFER_ID + "-credit"
         );
         DomainEvent event = capturedEvent();
@@ -132,7 +132,7 @@ class TransferOrchestratorTest {
     void pendingTransfer_withBusinessFailure_marksFailedWithoutOutbox() {
         Transfer transfer = stubTransfer(TransferStatus.PENDING);
         when(client.withdraw(any(UUID.class), any(UUID.class), any(BigDecimal.class),
-                anyString(), anyString()))
+                anyString(), anyString(), anyString()))
                 .thenThrow(businessFailure());
 
         orchestrator.processPending();
@@ -147,7 +147,7 @@ class TransferOrchestratorTest {
     void debitedTransfer_withBusinessFailure_marksCompensating() {
         Transfer transfer = stubTransfer(TransferStatus.DEBITED);
         when(client.deposit(any(UUID.class), any(UUID.class), any(BigDecimal.class),
-                anyString(), anyString()))
+                anyString(), anyString(), anyString()))
                 .thenThrow(businessFailure());
 
         orchestrator.processPending();
@@ -166,7 +166,7 @@ class TransferOrchestratorTest {
 
         assertThat(transfer.getStatus()).isEqualTo(TransferStatus.COMPENSATED);
         verify(client).deposit(
-                SOURCE, CUSTOMER_ID, AMOUNT, "REFUND-TRX-1",
+                SOURCE, CUSTOMER_ID, AMOUNT, "EUR", "REFUND-TRX-1",
                 "transfer-" + TRANSFER_ID + "-refund"
         );
         DomainEvent event = capturedEvent();
@@ -179,7 +179,7 @@ class TransferOrchestratorTest {
     void transientFailure_schedulesRetryWithoutChangingStatus() {
         Transfer transfer = stubTransfer(TransferStatus.PENDING);
         when(client.withdraw(any(UUID.class), any(UUID.class), any(BigDecimal.class),
-                anyString(), anyString()))
+                anyString(), anyString(), anyString()))
                 .thenThrow(new AccountServiceUnavailableException("unreachable"));
 
         orchestrator.processPending();
@@ -200,7 +200,7 @@ class TransferOrchestratorTest {
                 CallNotPermittedException.createCallNotPermittedException(circuitBreaker);
         stubTransfer(TransferStatus.PENDING);
         when(client.withdraw(any(UUID.class), any(UUID.class), any(BigDecimal.class),
-                anyString(), anyString()))
+                anyString(), anyString(), anyString()))
                 .thenThrow(circuitOpen);
 
         orchestrator.processPending();
@@ -217,7 +217,7 @@ class TransferOrchestratorTest {
                 BulkheadFullException.createBulkheadFullException(bulkhead);
         stubTransfer(TransferStatus.PENDING);
         when(client.withdraw(any(UUID.class), any(UUID.class), any(BigDecimal.class),
-                anyString(), anyString()))
+                anyString(), anyString(), anyString()))
                 .thenThrow(bulkheadFull);
 
         orchestrator.processPending();

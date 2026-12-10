@@ -9,6 +9,7 @@ import com.banco.transfer_service.idempotency.exception.IdempotencyKeyInProgress
 import com.banco.transfer_service.idempotency.exception.IdempotencyKeyReusedException;
 import com.banco.transfer_service.security.SecurityProblems;
 import com.banco.transfer_service.transfer.exception.TransferNotFoundException;
+import com.banco.transfer_service.transfer.exception.TransferValidationException;
 import com.banco.transfer_service.transfer.receipt.dto.ReceiptResponse;
 import com.banco.transfer_service.transfer.receipt.exception.ReceiptFailedException;
 import com.banco.transfer_service.transfer.receipt.exception.ReceiptIntegrityException;
@@ -122,6 +123,18 @@ public class GlobalExceptionHandler {
         problem.setTitle("Transfer not found");
 
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(withCorrelation(problem));
+    }
+
+    @ExceptionHandler(TransferValidationException.class)
+    public ResponseEntity<ProblemDetail> handleTransferValidation(TransferValidationException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(ex.getStatus(), ex.getMessage());
+        problem.setType(URI.create("https://banco.local/problems/" + ex.getProblem()));
+        problem.setTitle(ex.getTitle());
+        if (ex.getAccountId() != null) {
+            problem.setProperty("accountId", ex.getAccountId());
+        }
+
+        return ResponseEntity.status(ex.getStatus()).body(withCorrelation(problem));
     }
 
     @ExceptionHandler(ReceiptInvalidFileException.class)

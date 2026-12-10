@@ -169,6 +169,7 @@ public class TransferOrchestrator {
                 data.sourceAccountId(),
                 data.customerId(),
                 data.amount().getAmount(),
+                data.amount().getCurrency(),
                 data.reference(),
                 idempotencyKey(data.id(), "debit")
         );
@@ -180,6 +181,7 @@ public class TransferOrchestrator {
                 data.targetAccountId(),
                 data.customerId(),
                 data.amount().getAmount(),
+                data.amount().getCurrency(),
                 data.reference(),
                 idempotencyKey(data.id(), "credit")
         );
@@ -191,6 +193,7 @@ public class TransferOrchestrator {
                 data.sourceAccountId(),
                 data.customerId(),
                 data.amount().getAmount(),
+                data.amount().getCurrency(),
                 refundReference(data.reference()),
                 idempotencyKey(data.id(), "refund")
         );

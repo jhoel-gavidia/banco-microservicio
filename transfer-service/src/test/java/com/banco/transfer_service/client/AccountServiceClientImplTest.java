@@ -2,6 +2,7 @@ package com.banco.transfer_service.client;
 
 import com.banco.transfer_service.client.dto.AccountInfo;
 import com.banco.transfer_service.client.dto.AccountMovementInfo;
+import com.banco.transfer_service.client.dto.AccountSummary;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -20,6 +21,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.headerDoesNotExist;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
@@ -67,11 +69,30 @@ class AccountServiceClientImplTest {
     }
 
     @Test
+    void getAccountSummary_callsInternalEndpointWithoutCustomerHeader() {
+        server.expect(requestTo("http://account-service/api/v1/internal/accounts/" + ACCOUNT_ID))
+                .andExpect(headerDoesNotExist("X-Customer-Id"))
+                .andRespond(withSuccess(
+                        "{\"id\":\"" + ACCOUNT_ID + "\",\"currency\":\"EUR\","
+                                + "\"status\":\"ACTIVE\"}",
+                        MediaType.APPLICATION_JSON
+                ));
+
+        AccountSummary summary = client.getAccountSummary(ACCOUNT_ID);
+
+        assertThat(summary.id()).isEqualTo(ACCOUNT_ID);
+        assertThat(summary.currency()).isEqualTo("EUR");
+        assertThat(summary.status()).isEqualTo("ACTIVE");
+        server.verify();
+    }
+
+    @Test
     void withdraw_sendsIdempotencyKeyAndMovementBody() {
         server.expect(requestTo("http://account-service/api/v1/accounts/" + ACCOUNT_ID + "/withdrawals"))
                 .andExpect(header("X-Customer-Id", CUSTOMER_ID.toString()))
                 .andExpect(header("Idempotency-Key", "transfer-1-debit"))
                 .andExpect(jsonPath("$.amount").value(25.00))
+                .andExpect(jsonPath("$.currency").value("EUR"))
                 .andExpect(jsonPath("$.reference").value("TRX-1"))
                 .andRespond(withSuccess(
                         "{\"id\":\"" + UUID.randomUUID() + "\",\"accountId\":\"" + ACCOUNT_ID
@@ -81,7 +102,7 @@ class AccountServiceClientImplTest {
                 ));
 
         AccountMovementInfo movement = client.withdraw(
-                ACCOUNT_ID, CUSTOMER_ID, new BigDecimal("25.00"), "TRX-1", "transfer-1-debit"
+                ACCOUNT_ID, CUSTOMER_ID, new BigDecimal("25.00"), "EUR", "TRX-1", "transfer-1-debit"
         );
 
         assertThat(movement.type()).isEqualTo("DEBIT");
@@ -93,6 +114,7 @@ class AccountServiceClientImplTest {
     void deposit_sendsIdempotencyKeyAndMovementBody() {
         server.expect(requestTo("http://account-service/api/v1/accounts/" + ACCOUNT_ID + "/deposits"))
                 .andExpect(header("Idempotency-Key", "transfer-1-credit"))
+                .andExpect(jsonPath("$.currency").value("EUR"))
                 .andRespond(withSuccess(
                         "{\"id\":\"" + UUID.randomUUID() + "\",\"accountId\":\"" + ACCOUNT_ID
                                 + "\",\"type\":\"CREDIT\",\"amount\":\"25.00\","
@@ -101,7 +123,7 @@ class AccountServiceClientImplTest {
                 ));
 
         AccountMovementInfo movement = client.deposit(
-                ACCOUNT_ID, CUSTOMER_ID, new BigDecimal("25.00"), "TRX-1", "transfer-1-credit"
+                ACCOUNT_ID, CUSTOMER_ID, new BigDecimal("25.00"), "EUR", "TRX-1", "transfer-1-credit"
         );
 
         assertThat(movement.type()).isEqualTo("CREDIT");
