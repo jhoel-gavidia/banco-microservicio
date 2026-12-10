@@ -20,7 +20,7 @@ cd api-gateway
 .\mvnw.cmd spring-boot:run
 ```
 
-El compose levanta PostgreSQL en localhost:5432, Keycloak en localhost:8080, Kafka en localhost:9092 y Floci (S3 local compatible) en localhost:4566. `account-service` queda en http://localhost:8081, `transfer-service` en http://localhost:8083 y `api-gateway` en http://localhost:8084. Cada servicio usa su propia BD (`accounts_db` y `transfers_db`) y su propio usuario con permisos solo sobre esa BD; en producción serían instancias distintas.
+El compose levanta PostgreSQL en `127.0.0.1:5432`, Keycloak en `127.0.0.1:8080`, Kafka en `127.0.0.1:9092` y Floci (S3 local compatible) en `127.0.0.1:4566`. `account-service` queda en http://localhost:8081, `transfer-service` en http://localhost:8083 y `api-gateway` en http://localhost:8084. Todos los puertos publicados se atan a `127.0.0.1`. Cada componente usa un rol propio sin superusuario y con acceso solo a su base (`accounts`, `transfers` y `keycloak_app`); el superusuario de PostgreSQL se usa únicamente para inicializar el volumen. En producción serían instancias separadas.
 
 ### account-service
 
@@ -233,40 +233,62 @@ Para local con el compose: endpoint `http://localhost:4566`, `path-style-access-
 
 Los tres módulos tienen `Dockerfile` multi-stage independientes (build Maven, capas Spring Boot layertools, usuario no root) y `.dockerignore` propio. La imagen base es Amazon Corretto 21 Alpine 3.24 fijada por digest.
 
-Requisitos: Docker Engine/Desktop con Docker Compose v2.
+Requisitos: Docker Engine/Desktop con Docker Compose v2.24 o superior (el overlay prod-like usa `!reset`).
 
 ### Arranque local con Compose
 
+El compose tiene dos modos:
+
+- **dev** (por defecto): `docker compose --profile dev up --build -d` levanta la infraestructura y los tres servicios. `docker compose up -d` levanta solo la infraestructura para ejecutar los servicios con `mvnw`. El perfil `apps` sigue funcionando como alias de `dev`.
+- **prod-like**: `docker compose -f compose.yaml -f compose.prod-like.yaml --profile prod-like up --build -d` aplica el overlay endurecido.
+
 ```powershell
-# levantar infraestructura + los tres servicios
-docker compose --profile apps up --build -d
+# dev: infraestructura + los tres servicios
+docker compose --profile dev up --build -d
 
 # ver logs
-docker compose --profile apps logs -f account-service
-docker compose --profile apps logs -f transfer-service
-docker compose --profile apps logs -f api-gateway
+docker compose --profile dev logs -f account-service
+docker compose --profile dev logs -f transfer-service
+docker compose --profile dev logs -f api-gateway
 
-# parar y eliminar contenedores del perfil
-docker compose --profile apps down
+# parar y eliminar contenedores
+docker compose --profile dev down
 ```
 
-El compose funciona sin `.env` gracias a defaults dev/local. Si necesitas personalizar valores, copia `.env.example` a `.env`; `.env` está ignorado por git y no debe commitearse. Los `.dockerignore` excluyen `.env` y artefactos locales del contexto de build.
+Si vienes de un compose anterior o cambias roles/credenciales de PostgreSQL, recrea el volumen con `docker compose down -v`: los scripts de `docker/postgres/init` solo corren al inicializar un volumen vacío. Eso borra los datos locales.
+
+El modo dev funciona sin `.env` gracias a defaults dev/local. Si necesitas personalizar valores, copia `.env.example` a `.env`; `.env` está ignorado por git y no debe commitearse. Los `.dockerignore` excluyen `.env` y artefactos locales del contexto de build.
+
+#### Modo prod-like
+
+El overlay `compose.prod-like.yaml` cambia el comportamiento, no solo las credenciales:
+
+- Keycloak arranca con `start` (no `start-dev`) y no importa el realm de desarrollo; solo lee `keycloak/prod/*.json`.
+- Kafka no publica puertos ni anuncia el listener externo; PostgreSQL tampoco publica puertos.
+- `account-service`, `transfer-service` y Floci quedan solo en la red interna. Se publican únicamente el gateway y Keycloak, ambos en `127.0.0.1`.
+- Los secretos son obligatorios por entorno: `POSTGRES_SUPERUSER_PASSWORD`, `ACCOUNTS_DB_PASSWORD`, `TRANSFERS_DB_PASSWORD`, `KEYCLOAK_DB_PASSWORD`, `KEYCLOAK_ADMIN`, `KEYCLOAK_ADMIN_PASSWORD`, `KEYCLOAK_HOSTNAME`, `KEYCLOAK_ISSUER_URI` y `ACCOUNT_CLIENT_SECRET`. Si falta alguno, Compose falla antes de arrancar.
+
+Para probarlo, copia `keycloak/realm-banco-prod.json.example` a `keycloak/prod/realm-banco-prod.json`, reemplaza los `REPLACE_WITH_...` y define el resto de variables en `.env` o en el entorno. El directorio `keycloak/prod` explica el flujo y sus `*.json` están ignorados por git porque un realm real contiene secretos.
 
 Para desarrollo local sin contenedores, sigue valiendo el flujo de `## Arrancarlo` con `mvnw spring-boot:run`.
 
 ### Variables relevantes
 
-| Variable | Default | Uso |
+| Variable | Default (dev) | Uso |
 | --- | --- | --- |
-| `IMAGE_REGISTRY` | `ghcr.io/jhoel-gavidia/banco-microservicio` | Prefijo de imagen para servicios del perfil `apps` |
+| `IMAGE_REGISTRY` | `ghcr.io/jhoel-gavidia/banco-microservicio` | Prefijo de imagen para los servicios |
 | `IMAGE_TAG` | `local` | Tag local de las imágenes |
-| `ACCOUNT_SERVICE_PORT` / `TRANSFER_SERVICE_PORT` / `API_GATEWAY_PORT` | `8081` / `8083` / `8084` | Puertos host |
+| `ACCOUNT_SERVICE_PORT` / `TRANSFER_SERVICE_PORT` / `API_GATEWAY_PORT` | `8081` / `8083` / `8084` | Puertos host de los servicios |
 | `ACCOUNTS_DB_PORT` / `KAFKA_PORT` / `KEYCLOAK_PORT` / `FLOCI_PORT` | `5432` / `9092` / `8080` / `4566` | Puertos host de infraestructura |
-| `ACCOUNTS_DB_*` / `TRANSFERS_DB_*` | ver `.env.example` | Credenciales/nombres BD dev local |
+| `POSTGRES_SUPERUSER` / `POSTGRES_SUPERUSER_PASSWORD` | `postgres` / `postgres` | Usuario bootstrap de PostgreSQL; solo lo usa el script de inicialización |
+| `ACCOUNTS_DB_*` / `TRANSFERS_DB_*` / `KEYCLOAK_DB_*` | ver `.env.example` | Nombre, rol y contraseña de cada base; los roles no son superusuarios y solo ven su BD |
+| `KEYCLOAK_ADMIN` / `KEYCLOAK_ADMIN_PASSWORD` | `admin` / `admin` | Administrador bootstrap de Keycloak en dev; en prod-like son obligatorios |
+| `ACCOUNT_CLIENT_SECRET` | `dev-transfer-service-secret` | Secreto del cliente `transfer-service` para `client_credentials` hacia account-service |
 | `KEYCLOAK_ISSUER_URI` | `http://localhost:8080/realms/banco` | Issuer esperado en JWT; en compose se valida ese issuer y se descarga JWKS desde `keycloak:8080` dentro de la red Docker |
+| `KEYCLOAK_HOSTNAME` | `localhost` | Hostname público de Keycloak; en prod-like es obligatorio |
 | `AWS_REGION` / `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `RECEIPT_S3_BUCKET` | `us-east-1` / `test` / `test` / `banco-comprobantes-local` | Config S3 local vía Floci, sin AWS real ni costo |
 
-Variables de servicio dentro de contenedor (ya definidas en `compose.yaml`): `DB_URL`, `DB_USER`, `DB_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI`, `KEYCLOAK_TOKEN_URI`, `ACCOUNT_SERVICE_BASE_URL`, `ACCOUNT_SERVICE_URL`, `TRANSFER_SERVICE_URL`, `RECEIPT_S3_ENDPOINT`.
+Variables de servicio dentro de contenedor (ya definidas en `compose.yaml`): `DB_URL`, `DB_USER`, `DB_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI`, `KEYCLOAK_TOKEN_URI`, `ACCOUNT_CLIENT_SECRET`, `ACCOUNT_SERVICE_BASE_URL`, `ACCOUNT_SERVICE_URL`, `TRANSFER_SERVICE_URL`, `RECEIPT_S3_ENDPOINT`.
 
 ### Sondas y seguridad
 
@@ -274,6 +296,7 @@ Variables de servicio dentro de contenedor (ya definidas en `compose.yaml`): `DB
 - `/actuator/health` no expone detalles sensibles sin autorización (`show-details: when-authorized`).
 - `/actuator/metrics` y `/actuator/prometheus` requieren autenticación.
 - Las imágenes corren como usuario no root y no incluyen secretos.
+- En dev todos los puertos se publican solo en `127.0.0.1`. En prod-like solo se publican el gateway y Keycloak en loopback; PostgreSQL, Kafka, Floci y los servicios internos quedan aislados en la red de Compose.
 
 ### CI / GHCR
 

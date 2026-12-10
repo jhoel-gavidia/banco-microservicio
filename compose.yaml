@@ -1,3 +1,12 @@
+# Entorno de desarrollo local.
+#
+# - `docker compose up -d` levanta solo la infraestructura.
+# - `docker compose --profile dev up --build -d` levanta infraestructura + servicios.
+# - Para el modo endurecido usa `compose.prod-like.yaml` (ver README).
+#
+# Los puertos publicados quedan atados a 127.0.0.1: no se exponen en la red local.
+# Las credenciales de este archivo son de desarrollo; en prod-like son obligatorias
+# por entorno (ver compose.prod-like.yaml).
 
 services:
   accounts-db:
@@ -6,19 +15,31 @@ services:
     restart: unless-stopped
 
     environment:
-      POSTGRES_DB: ${ACCOUNTS_DB_NAME:-accounts_db}
-      POSTGRES_USER: ${ACCOUNTS_DB_USER:-accounts}
-      POSTGRES_PASSWORD: ${ACCOUNTS_DB_PASSWORD:-accounts}
+      # Usuario bootstrap: solo se usa para inicializar roles y bases.
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-postgres}
+
+      # Roles dedicados por servicio, sin privilegios de superusuario.
+      ACCOUNTS_DB_NAME: ${ACCOUNTS_DB_NAME:-accounts_db}
+      ACCOUNTS_DB_USER: ${ACCOUNTS_DB_USER:-accounts}
+      ACCOUNTS_DB_PASSWORD: ${ACCOUNTS_DB_PASSWORD:-accounts}
+      TRANSFERS_DB_NAME: ${TRANSFERS_DB_NAME:-transfers_db}
+      TRANSFERS_DB_USER: ${TRANSFERS_DB_USER:-transfers}
+      TRANSFERS_DB_PASSWORD: ${TRANSFERS_DB_PASSWORD:-transfers}
+      KEYCLOAK_DB_NAME: ${KEYCLOAK_DB_NAME:-keycloak_db}
+      KEYCLOAK_DB_USER: ${KEYCLOAK_DB_USER:-keycloak_app}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-keycloak_app}
 
     ports:
-      - "${ACCOUNTS_DB_PORT:-5432}:5432"
+      - "127.0.0.1:${ACCOUNTS_DB_PORT:-5432}:5432"
 
     volumes:
       - accounts-db-data:/var/lib/postgresql
       - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
 
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${ACCOUNTS_DB_USER:-accounts} -d ${ACCOUNTS_DB_NAME:-accounts_db}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d ${POSTGRES_DB:-postgres}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -45,13 +66,13 @@ services:
       KAFKA_NUM_PARTITIONS: 3
 
     ports:
-      - "${KAFKA_PORT:-9092}:9092"
+      - "127.0.0.1:${KAFKA_PORT:-9092}:9092"
 
     volumes:
       - kafka-data:/var/lib/kafka/data
 
     healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:29092 --list"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -68,15 +89,15 @@ services:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
       KC_DB: postgres
-      KC_DB_URL: jdbc:postgresql://accounts-db:5432/keycloak_db
-      KC_DB_USERNAME: ${ACCOUNTS_DB_USER:-accounts}
-      KC_DB_PASSWORD: ${ACCOUNTS_DB_PASSWORD:-accounts}
+      KC_DB_URL: jdbc:postgresql://accounts-db:5432/${KEYCLOAK_DB_NAME:-keycloak_db}
+      KC_DB_USERNAME: ${KEYCLOAK_DB_USER:-keycloak_app}
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-keycloak_app}
       KC_HOSTNAME: ${KEYCLOAK_HOSTNAME:-localhost}
       KC_HOSTNAME_STRICT: "false"
       KC_HTTP_PORT: "8080"
 
     ports:
-      - "${KEYCLOAK_PORT:-8080}:8080"
+      - "127.0.0.1:${KEYCLOAK_PORT:-8080}:8080"
 
     volumes:
       - ./keycloak:/opt/keycloak/data/import:ro
@@ -97,7 +118,7 @@ services:
       FLOCI_DEFAULT_REGION: ${AWS_REGION:-us-east-1}
 
   account-service:
-    profiles: ["apps"]
+    profiles: ["apps", "dev"]
     build:
       context: ./account-service
       dockerfile: Dockerfile
@@ -119,7 +140,7 @@ services:
       KEYCLOAK_ISSUER_URI: ${KEYCLOAK_ISSUER_URI:-http://localhost:8080/realms/banco}
       SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak:8080/realms/banco/protocol/openid-connect/certs
     ports:
-      - "${ACCOUNT_SERVICE_PORT:-8081}:8081"
+      - "127.0.0.1:${ACCOUNT_SERVICE_PORT:-8081}:8081"
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://localhost:8081/actuator/health/liveness || exit 1"]
       interval: 10s
@@ -128,7 +149,7 @@ services:
       start_period: 30s
 
   transfer-service:
-    profiles: ["apps"]
+    profiles: ["apps", "dev"]
     build:
       context: ./transfer-service
       dockerfile: Dockerfile
@@ -154,6 +175,7 @@ services:
       KEYCLOAK_ISSUER_URI: ${KEYCLOAK_ISSUER_URI:-http://localhost:8080/realms/banco}
       SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak:8080/realms/banco/protocol/openid-connect/certs
       KEYCLOAK_TOKEN_URI: http://keycloak:8080/realms/banco/protocol/openid-connect/token
+      ACCOUNT_CLIENT_SECRET: ${ACCOUNT_CLIENT_SECRET:-dev-transfer-service-secret}
       ACCOUNT_SERVICE_BASE_URL: http://account-service:8081
       RECEIPT_S3_ENDPOINT: http://floci:4566
       RECEIPT_S3_BUCKET: ${RECEIPT_S3_BUCKET:-banco-comprobantes-local}
@@ -161,7 +183,7 @@ services:
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-test}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-test}
     ports:
-      - "${TRANSFER_SERVICE_PORT:-8083}:8083"
+      - "127.0.0.1:${TRANSFER_SERVICE_PORT:-8083}:8083"
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://localhost:8083/actuator/health/liveness || exit 1"]
       interval: 10s
@@ -170,7 +192,7 @@ services:
       start_period: 30s
 
   api-gateway:
-    profiles: ["apps"]
+    profiles: ["apps", "dev"]
     build:
       context: ./api-gateway
       dockerfile: Dockerfile
@@ -190,7 +212,7 @@ services:
       ACCOUNT_SERVICE_URL: http://account-service:8081
       TRANSFER_SERVICE_URL: http://transfer-service:8083
     ports:
-      - "${API_GATEWAY_PORT:-8084}:8084"
+      - "127.0.0.1:${API_GATEWAY_PORT:-8084}:8084"
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://localhost:8084/actuator/health/liveness || exit 1"]
       interval: 10s
