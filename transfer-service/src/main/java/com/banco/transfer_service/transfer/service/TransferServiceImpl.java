@@ -1,6 +1,8 @@
 package com.banco.transfer_service.transfer.service;
 
 import com.banco.transfer_service.client.AccountServiceClient;
+import com.banco.transfer_service.client.dto.AccountInfo;
+import com.banco.transfer_service.client.dto.AccountSummary;
 import com.banco.transfer_service.correlation.CorrelationContext;
 import com.banco.transfer_service.idempotency.IdempotencyService;
 import com.banco.transfer_service.idempotency.IdempotencyService.StoredResponse;
@@ -13,6 +15,7 @@ import com.banco.transfer_service.transfer.domain.Transfer;
 import com.banco.transfer_service.transfer.dto.CreateTransferRequest;
 import com.banco.transfer_service.transfer.dto.TransferResponse;
 import com.banco.transfer_service.transfer.exception.TransferNotFoundException;
+import com.banco.transfer_service.transfer.exception.TransferValidationException;
 import com.banco.transfer_service.transfer.mapper.TransferMapper;
 import com.banco.transfer_service.transfer.repository.TransferRepository;
 import lombok.RequiredArgsConstructor;
@@ -56,7 +59,19 @@ public class TransferServiceImpl implements TransferService {
 
         Money money = Money.of(request.amount(), request.currency());
 
-        accountServiceClient.getAccount(request.sourceAccountId(), customer.customerId());
+        if (request.sourceAccountId().equals(request.targetAccountId())) {
+            throw TransferValidationException.sameAccount(request.sourceAccountId());
+        }
+
+        AccountInfo source = accountServiceClient.getAccount(
+                request.sourceAccountId(), customer.customerId()
+        );
+        validateAccount("Source", source.id(), source.currency(), source.status(), money);
+
+        AccountSummary target = accountServiceClient.getAccountSummary(
+                request.targetAccountId()
+        );
+        validateAccount("Target", target.id(), target.currency(), target.status(), money);
 
         String requestHash = hash(customer.customerId(), request, money);
 
@@ -118,6 +133,23 @@ public class TransferServiceImpl implements TransferService {
                 : repository.findAllByCustomerIdOrderByCreatedAtDesc(customer.customerId());
 
         return transfers.stream().map(mapper::toResponse).toList();
+    }
+
+    private void validateAccount(
+            String role,
+            UUID accountId,
+            String currency,
+            String status,
+            Money money
+    ) {
+        if (!"ACTIVE".equalsIgnoreCase(status)) {
+            throw TransferValidationException.accountNotActive(role, accountId, status);
+        }
+        if (currency == null || !currency.equalsIgnoreCase(money.getCurrency())) {
+            throw TransferValidationException.currencyMismatch(
+                    role, accountId, currency, money.getCurrency()
+            );
+        }
     }
 
     private String hash(UUID customerId, CreateTransferRequest request, Money money) {

@@ -12,6 +12,7 @@ public interface LedgerService {
     LedgerEntryResponse deposit(
             UUID accountId,
             BigDecimal amount,
+            String currency,
             String reference,
             String idempotencyKey,
             CustomerContext customer
@@ -20,6 +21,7 @@ public interface LedgerService {
     LedgerEntryResponse withdraw(
             UUID accountId,
             BigDecimal amount,
+            String currency,
             String reference,
             String idempotencyKey,
             CustomerContext customer

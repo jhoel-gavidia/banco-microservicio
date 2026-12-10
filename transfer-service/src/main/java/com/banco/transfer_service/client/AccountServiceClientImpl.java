@@ -2,6 +2,7 @@ package com.banco.transfer_service.client;
 
 import com.banco.transfer_service.client.dto.AccountInfo;
 import com.banco.transfer_service.client.dto.AccountMovementInfo;
+import com.banco.transfer_service.client.dto.AccountSummary;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
@@ -54,14 +55,38 @@ public class AccountServiceClientImpl implements AccountServiceClient {
     }
 
     @Override
+    public AccountSummary getAccountSummary(UUID accountId) {
+        return resilience.call(() -> {
+            try {
+                AccountSummary account = restClient.get()
+                        .uri("/api/v1/internal/accounts/{accountId}", accountId)
+                        .retrieve()
+                        .body(AccountSummary.class);
+
+                if (account == null) {
+                    throw new IllegalStateException("Empty response from account-service");
+                }
+                return account;
+            } catch (RestClientResponseException ex) {
+                throw translate(ex, accountId);
+            } catch (ResourceAccessException ex) {
+                throw unavailable(ex);
+            }
+        });
+    }
+
+    @Override
     public AccountMovementInfo withdraw(
             UUID accountId,
             UUID customerId,
             BigDecimal amount,
+            String currency,
             String reference,
             String idempotencyKey
     ) {
-        return move("withdrawals", accountId, customerId, amount, reference, idempotencyKey);
+        return move(
+                "withdrawals", accountId, customerId, amount, currency, reference, idempotencyKey
+        );
     }
 
     @Override
@@ -69,10 +94,13 @@ public class AccountServiceClientImpl implements AccountServiceClient {
             UUID accountId,
             UUID customerId,
             BigDecimal amount,
+            String currency,
             String reference,
             String idempotencyKey
     ) {
-        return move("deposits", accountId, customerId, amount, reference, idempotencyKey);
+        return move(
+                "deposits", accountId, customerId, amount, currency, reference, idempotencyKey
+        );
     }
 
     private AccountMovementInfo move(
@@ -80,11 +108,13 @@ public class AccountServiceClientImpl implements AccountServiceClient {
             UUID accountId,
             UUID customerId,
             BigDecimal amount,
+            String currency,
             String reference,
             String idempotencyKey
     ) {
         Map<String, Object> body = Map.of(
                 "amount", amount,
+                "currency", currency,
                 "reference", reference
         );
 

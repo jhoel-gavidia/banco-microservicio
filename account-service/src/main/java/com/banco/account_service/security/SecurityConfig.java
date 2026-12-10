@@ -46,6 +46,8 @@ public class SecurityConfig {
                 )
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers("/actuator/health", "/actuator/health/liveness", "/actuator/health/readiness").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/internal/accounts/**")
+                        .hasRole("ACCOUNT_INTERNAL")
                         .requestMatchers(HttpMethod.GET, "/api/v1/accounts/**")
                         .hasAnyRole("ADMIN", "ACCOUNT_READ", "ACCOUNT_INTERNAL")
                         .requestMatchers(HttpMethod.POST, "/api/v1/accounts/*/deposits")

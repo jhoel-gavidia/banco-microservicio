@@ -28,16 +28,19 @@ Endpoints:
 
 - `POST /api/v1/accounts` → 201 con header `Location`. Body: `number`, `currency`. El `customerId` se toma del token, no del body.
 - `GET /api/v1/accounts/{id}` → 200 o 404.
-- `POST /api/v1/accounts/{id}/deposits` → 201. Body: `amount`, `reference`. Solo `admin` o el service account de `transfer-service` con `account_internal`.
-- `POST /api/v1/accounts/{id}/withdrawals` → 201. Body: `amount`, `reference`.
+- `POST /api/v1/accounts/{id}/deposits` → 201. Body: `amount`, `currency` (opcional), `reference`. Solo `admin` o el service account de `transfer-service` con `account_internal`.
+- `POST /api/v1/accounts/{id}/withdrawals` → 201. Body: `amount`, `currency` (opcional), `reference`.
 - `GET /api/v1/accounts/{id}/movements` → 200 con el historial.
+- `GET /api/v1/internal/accounts/{id}` → 200 o 404. Solo para el service account con `account_internal`; expone `id`, `currency` y `status` sin filtrar por propietario.
 - `GET /actuator/health`, `GET /actuator/metrics`, `GET /actuator/prometheus`.
 
 Solo las cuentas `ACTIVE` pueden mover saldo. Un depósito o retiro sobre `BLOCKED` o `CLOSED` responde 409 con `type` `https://banco.local/problems/account-not-active`, sin cambiar el saldo ni dejar una clave de idempotencia pendiente.
 
+`currency` es opcional para no romper clientes existentes. Cuando se envía debe coincidir con la moneda de la cuenta (ISO 4217, sin distinguir mayúsculas); si no coincide responde 422 con `type` `https://banco.local/problems/currency-mismatch` y no registra el movimiento.
+
 ### transfer-service
 
-- `POST /api/v1/transfers` → 201. Body: `sourceAccountId`, `targetAccountId`, `amount`, `currency`, `reference`. Exige el header `Idempotency-Key`.
+- `POST /api/v1/transfers` → 201. Body: `sourceAccountId`, `targetAccountId`, `amount`, `currency`, `reference`. Exige el header `Idempotency-Key`. Valida que origen y destino sean distintos, que ambas cuentas estén `ACTIVE` y que su moneda coincida con la de la transferencia; los rechazos responden 400/409/422 sin mover saldo ni reservar la clave de idempotencia.
 - `GET /api/v1/transfers/{id}` → 200 o 404.
 - `GET /api/v1/transfers` → 200 con las transferencias del propietario, o todas si es `admin`.
 - `POST /api/v1/transfers/{id}/receipts` → 201/202/409/503. Sube un comprobante (`multipart/form-data`, campo `file`).

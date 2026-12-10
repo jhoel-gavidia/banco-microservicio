@@ -11,7 +11,8 @@ RUN ./mvnw -B -ntp -DskipTests package \
     && java -Djarmode=tools -jar target/*.jar extract --layers --launcher --destination target/extracted
 
 FROM amazoncorretto:21-alpine3.24@sha256:600e99e39da14b6a909027a924136c423e9334cb7347a8a77d5908bdaa3011b7 AS runtime
-RUN addgroup -S app && adduser -S app -G app
+RUN apk upgrade --no-cache \
+    && addgroup -S app && adduser -S app -G app
 WORKDIR /app
 
 COPY --from=build --chown=app:app /workspace/target/extracted/dependencies/ ./

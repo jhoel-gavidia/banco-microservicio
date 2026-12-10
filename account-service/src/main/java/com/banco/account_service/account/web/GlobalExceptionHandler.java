@@ -8,6 +8,7 @@ import com.banco.account_service.account.exception.InvalidAmountScaleException;
 import com.banco.account_service.correlation.CorrelationContext;
 import com.banco.account_service.idempotency.exception.IdempotencyKeyInProgressException;
 import com.banco.account_service.idempotency.exception.IdempotencyKeyReusedException;
+import com.banco.account_service.ledger.exception.CurrencyMismatchException;
 import com.banco.account_service.ledger.exception.DuplicateReferenceException;
 import com.banco.account_service.security.SecurityProblems;
 import org.springframework.http.HttpStatus;
@@ -129,6 +130,21 @@ public class GlobalExceptionHandler {
         problem.setProperty("actualFractionDigits", ex.getActualFractionDigits());
 
         return ResponseEntity.status(HttpStatus.UNPROCESSABLE_CONTENT).body(withCorrelation(problem));
+    }
+
+    @ExceptionHandler(CurrencyMismatchException.class)
+    public ResponseEntity<ProblemDetail> handleCurrencyMismatch(CurrencyMismatchException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.UNPROCESSABLE_CONTENT, ex.getMessage()
+        );
+        problem.setType(URI.create("https://banco.local/problems/currency-mismatch"));
+        problem.setTitle("Currency mismatch");
+        problem.setProperty("accountId", ex.getAccountId());
+        problem.setProperty("expectedCurrency", ex.getExpectedCurrency());
+        problem.setProperty("providedCurrency", ex.getProvidedCurrency());
+
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_CONTENT)
+                .body(withCorrelation(problem));
     }
 
     @ExceptionHandler(DuplicateReferenceException.class)

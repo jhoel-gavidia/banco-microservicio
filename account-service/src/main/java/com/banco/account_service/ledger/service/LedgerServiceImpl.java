@@ -1,6 +1,7 @@
 package com.banco.account_service.ledger.service;
 
 import com.banco.account_service.account.Account;
+import com.banco.account_service.account.CurrencyCode;
 import com.banco.account_service.account.exception.AccountNotFoundException;
 import com.banco.account_service.account.repository.AccountRepository;
 import com.banco.account_service.correlation.CorrelationContext;
@@ -12,6 +13,7 @@ import com.banco.account_service.outbox.event.AccountMovementEvent;
 import com.banco.account_service.ledger.LedgerEntry;
 import com.banco.account_service.ledger.LedgerEntryType;
 import com.banco.account_service.ledger.dto.LedgerEntryResponse;
+import com.banco.account_service.ledger.exception.CurrencyMismatchException;
 import com.banco.account_service.ledger.exception.DuplicateReferenceException;
 import com.banco.account_service.ledger.mapper.LedgerEntryMapper;
 import com.banco.account_service.ledger.repository.LedgerEntryRepository;
@@ -50,12 +52,14 @@ public class LedgerServiceImpl implements LedgerService {
     public LedgerEntryResponse deposit(
             UUID accountId,
             BigDecimal amount,
+            String currency,
             String reference,
             String idempotencyKey,
             CustomerContext customer
     ) {
         return recordMovement(
-                accountId, amount, reference, LedgerEntryType.CREDIT, idempotencyKey, customer
+                accountId, amount, currency, reference, LedgerEntryType.CREDIT,
+                idempotencyKey, customer
         );
     }
 
@@ -64,18 +68,21 @@ public class LedgerServiceImpl implements LedgerService {
     public LedgerEntryResponse withdraw(
             UUID accountId,
             BigDecimal amount,
+            String currency,
             String reference,
             String idempotencyKey,
             CustomerContext customer
     ) {
         return recordMovement(
-                accountId, amount, reference, LedgerEntryType.DEBIT, idempotencyKey, customer
+                accountId, amount, currency, reference, LedgerEntryType.DEBIT,
+                idempotencyKey, customer
         );
     }
 
     private LedgerEntryResponse recordMovement(
             UUID accountId,
             BigDecimal amount,
+            String currency,
             String reference,
             LedgerEntryType type,
             String idempotencyKey,
@@ -89,12 +96,20 @@ public class LedgerServiceImpl implements LedgerService {
 
         account.requireActive();
 
+        String normalizedCurrency = normalizeCurrency(currency);
+        if (normalizedCurrency != null
+                && !normalizedCurrency.equals(account.getCurrency())) {
+            throw new CurrencyMismatchException(
+                    accountId, account.getCurrency(), normalizedCurrency
+            );
+        }
+
         boolean idempotent = idempotencyKey != null && !idempotencyKey.isBlank();
 
         if (idempotent) {
             Optional<StoredResponse> replay = idempotencyService.begin(
                     account.getCustomerId(), accountId, idempotencyKey,
-                hash(accountId, type, amount, reference)
+                hash(accountId, type, amount, normalizedCurrency, reference)
             );
             if (replay.isPresent()) {
                 return deserialize(replay.get().body());
@@ -159,14 +174,25 @@ public class LedgerServiceImpl implements LedgerService {
                 .toList();
     }
 
+    private static String normalizeCurrency(String currency) {
+        if (currency == null || currency.isBlank()) {
+            return null;
+        }
+        return CurrencyCode.of(currency).code();
+    }
+
     private static String hash(
             UUID accountId,
             LedgerEntryType type,
             BigDecimal amount,
+            String currency,
             String reference
     ) {
         String payload = accountId + "|" + type.name() + "|"
                 + amount.stripTrailingZeros().toPlainString() + "|" + reference;
+        if (currency != null) {
+            payload = payload + "|" + currency;
+        }
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256")
                     .digest(payload.getBytes(StandardCharsets.UTF_8));

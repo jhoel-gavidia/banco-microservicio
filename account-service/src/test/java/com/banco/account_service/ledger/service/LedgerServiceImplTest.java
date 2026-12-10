@@ -9,6 +9,7 @@ import com.banco.account_service.idempotency.IdempotencyService;
 import com.banco.account_service.ledger.LedgerEntry;
 import com.banco.account_service.ledger.LedgerEntryType;
 import com.banco.account_service.ledger.dto.LedgerEntryResponse;
+import com.banco.account_service.ledger.exception.CurrencyMismatchException;
 import com.banco.account_service.ledger.exception.DuplicateReferenceException;
 import com.banco.account_service.ledger.mapper.LedgerEntryMapper;
 import com.banco.account_service.ledger.repository.LedgerEntryRepository;
@@ -101,7 +102,7 @@ class LedgerServiceImplTest {
         CorrelationContext.set("corr-ledger");
 
         LedgerEntryResponse response = ledgerService.deposit(
-                ACCOUNT_ID, new BigDecimal("25.00"), REFERENCE, KEY, customer
+                ACCOUNT_ID, new BigDecimal("25.00"), "EUR", REFERENCE, KEY, customer
         );
 
         assertThat(response.amount()).isEqualByComparingTo("25.00");
@@ -133,7 +134,7 @@ class LedgerServiceImplTest {
         when(objectMapper.readValue("stored-body", LedgerEntryResponse.class)).thenReturn(stored);
 
         LedgerEntryResponse response = ledgerService.withdraw(
-                ACCOUNT_ID, new BigDecimal("10.00"), REFERENCE, KEY, customer
+                ACCOUNT_ID, new BigDecimal("10.00"), "EUR", REFERENCE, KEY, customer
         );
 
         assertThat(response).isEqualTo(stored);
@@ -158,7 +159,7 @@ class LedgerServiceImplTest {
         stubMapper();
 
         LedgerEntryResponse response = ledgerService.withdraw(
-                ACCOUNT_ID, new BigDecimal("20.00"), REFERENCE, null, customer
+                ACCOUNT_ID, new BigDecimal("20.00"), "EUR", REFERENCE, null, customer
         );
 
         assertThat(response.type()).isEqualTo(LedgerEntryType.DEBIT);
@@ -179,7 +180,7 @@ class LedgerServiceImplTest {
         )).thenReturn(true);
 
         assertThatThrownBy(() -> ledgerService.deposit(
-                ACCOUNT_ID, new BigDecimal("5.00"), REFERENCE, null, customer
+                ACCOUNT_ID, new BigDecimal("5.00"), "EUR", REFERENCE, null, customer
         ))
                 .isInstanceOf(DuplicateReferenceException.class)
                 .hasMessageContaining(REFERENCE);
@@ -199,7 +200,7 @@ class LedgerServiceImplTest {
                 .thenThrow(new DataIntegrityViolationException("uq_ledger"));
 
         assertThatThrownBy(() -> ledgerService.deposit(
-                ACCOUNT_ID, new BigDecimal("5.00"), REFERENCE, null, customer
+                ACCOUNT_ID, new BigDecimal("5.00"), "EUR", REFERENCE, null, customer
         ))
                 .isInstanceOf(DuplicateReferenceException.class);
 
@@ -213,7 +214,7 @@ class LedgerServiceImplTest {
         stubOwnerLookup(account);
 
         assertThatThrownBy(() -> ledgerService.withdraw(
-                ACCOUNT_ID, new BigDecimal("10.01"), REFERENCE, null, customer
+                ACCOUNT_ID, new BigDecimal("10.01"), "EUR", REFERENCE, null, customer
         ))
                 .isInstanceOf(InsufficientFundsException.class);
 
@@ -230,12 +231,30 @@ class LedgerServiceImplTest {
         stubOwnerLookup(account);
 
         assertThatThrownBy(() -> ledgerService.deposit(
-                ACCOUNT_ID, BigDecimal.ONE, REFERENCE, null, customer
+                ACCOUNT_ID, BigDecimal.ONE, "EUR", REFERENCE, null, customer
         ))
                 .isInstanceOf(AccountNotActiveException.class);
 
         verify(ledgerEntryRepository, never())
                 .existsByAccountIdAndReferenceAndType(any(UUID.class), anyString(), any());
+    }
+
+    @Test
+    void deposit_whenCurrencyDiffers_throwsCurrencyMismatchWithoutRecordingMovement() {
+        Account account = activeAccount();
+        stubOwnerLookup(account);
+
+        assertThatThrownBy(() -> ledgerService.deposit(
+                ACCOUNT_ID, BigDecimal.ONE, "USD", REFERENCE, null, customer
+        ))
+                .isInstanceOf(CurrencyMismatchException.class)
+                .hasMessageContaining("EUR")
+                .hasMessageContaining("USD");
+
+        verify(idempotencyService, never())
+                .begin(any(UUID.class), any(UUID.class), anyString(), anyString());
+        verify(ledgerEntryRepository, never()).saveAndFlush(any(LedgerEntry.class));
+        verify(outboxService, never()).record(anyString(), any(DomainEvent.class));
     }
 
     @Test
@@ -250,7 +269,7 @@ class LedgerServiceImplTest {
         stubMapper();
 
         ledgerService.deposit(
-                ACCOUNT_ID, BigDecimal.ONE, REFERENCE, null,
+                ACCOUNT_ID, BigDecimal.ONE, "EUR", REFERENCE, null,
                 new CustomerContext(CUSTOMER_ID, true, false)
         );
 

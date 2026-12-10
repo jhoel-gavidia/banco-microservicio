@@ -36,8 +36,8 @@ public class LedgerController {
         return ResponseEntity
                 .status(HttpStatus.CREATED)
                 .body(ledgerService.deposit(
-                        accountId, request.amount(), request.reference(), idempotencyKey,
-                        authenticatedCustomer.current()
+                        accountId, request.amount(), request.currency(), request.reference(),
+                        idempotencyKey, authenticatedCustomer.current()
                 ));
     }
 
@@ -50,8 +50,8 @@ public class LedgerController {
         return ResponseEntity
                 .status(HttpStatus.CREATED)
                 .body(ledgerService.withdraw(
-                        accountId, request.amount(), request.reference(), idempotencyKey,
-                        authenticatedCustomer.current()
+                        accountId, request.amount(), request.currency(), request.reference(),
+                        idempotencyKey, authenticatedCustomer.current()
                 ));
     }
 
