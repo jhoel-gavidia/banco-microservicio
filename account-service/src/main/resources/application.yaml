@@ -34,6 +34,11 @@ spring:
         jwt:
           issuer-uri: ${KEYCLOAK_ISSUER_URI:http://localhost:8080/realms/banco}
 
+security:
+  jwt:
+    audience: ${JWT_AUDIENCE:bank-api}
+    allowed-authorized-parties: "${JWT_ALLOWED_AUTHORIZED_PARTIES:account-service,transfer-service}"
+
 outbox:
   publisher:
     enabled: ${OUTBOX_PUBLISHER_ENABLED:true}
