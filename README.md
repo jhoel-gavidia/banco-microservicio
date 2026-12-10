@@ -58,14 +58,16 @@ Los errores vienen en RFC 7807. Fíjate en `type`: es un identificador estable, 
 
 ## Seguridad
 
-El compose levanta también Keycloak en `http://localhost:8080`. El realm `banco` se importa desde `keycloak/realm-banco.json`. Los clientes `account-service` y `transfer-service` tienen Direct Access Grants habilitado solo para desarrollo local. Los tres componentes son resource servers: validan el JWT, no manejan sesiones ni contraseñas propias.
+El compose levanta también Keycloak en `http://localhost:8080`. El realm `banco` se importa desde `keycloak/realm-banco.json`, que es un realm **solo para desarrollo local**: `sslRequired=none`, Direct Access Grants habilitado para pedir tokens con usuario/contraseña y secretos de cliente de desarrollo publicados en el repo. Para producción hay una plantilla en `keycloak/realm-banco-prod.json.example` con `sslRequired=external`, Direct Access Grants deshabilitado, redirect URIs/web origins concretas, `fullScopeAllowed=false`, secretos a reemplazar y sin usuarios de prueba. Los tres componentes son resource servers: validan el JWT, no manejan sesiones ni contraseñas propias.
+
+Los access tokens viven 300 segundos (5 minutos). Además de la firma y el issuer, cada servicio exige que el claim `aud` contenga `bank-api` y que `azp` sea `account-service` o `transfer-service` (`JwtAudienceValidator`). Esa audiencia la añade el mapper `bank-api audience` de ambos clientes. Un token emitido para otro cliente del mismo realm ya no sirve para llamar a estas APIs.
 
 Para pedir un token y llamar a `account-service`:
 
 ```powershell
 $body = @{
   client_id     = "account-service"
-  client_secret = "account-service-secret"
+  client_secret = "dev-account-service-secret"
   grant_type    = "password"
   username      = "alice"
   password      = "alice"
@@ -81,7 +83,7 @@ Para `transfer-service` se usa el cliente `transfer-service` y el scope decide q
 ```powershell
 $body = @{
   client_id     = "transfer-service"
-  client_secret = "transfer-service-secret"
+  client_secret = "dev-transfer-service-secret"
   grant_type    = "password"
   username      = "alice"
   password      = "alice"
@@ -105,12 +107,12 @@ Usuarios del realm:
 
 `account_read` habilita los GET; `account_write` habilita crear cuentas y retirar, pero **no depositar**. Un depósito lo hace `admin` o el service account con `account_internal`: el cliente no puede acreditarse dinero a sí mismo. `admin` ve todas las cuentas; los demás solo las suyas. La propiedad se comprueba en la capa de datos: los repositorios filtran por `customerId` y una cuenta ajena responde 404, no 403, para no revelar que existe. El `customerId` no se acepta en el body de creación: se toma del token, así nadie puede abrir una cuenta a nombre de otro.
 
-La API de transferencias exige el scope y el rol a la vez: `transfer.read` con `transfer_read` para consultar, y `transfer.write` con `transfer_write` para crear. Tener el scope sin el rol no alcanza: carol puede pedir `transfer.write` pero sigue recibiendo 403. Dentro de `account-service`, `account_internal` permite mover saldo en cualquier cuenta, aunque las lecturas con `X-Customer-Id` siguen filtrando por propietario; por eso el rol interno y `admin` no son lo mismo.
+La API de transferencias exige el scope y el rol a la vez: `transfer.read` con `transfer_read` para consultar, y `transfer.write` con `transfer_write` para crear. Tener el scope sin el rol no alcanza: carol puede pedir `transfer.write` pero sigue recibiendo 403. Dentro de `account-service`, `account_internal` solo puede consultar el resumen interno (`GET /api/v1/internal/accounts/{id}`) y ejecutar depósitos y retiros; no puede listar ni leer cuentas por la API pública. La propiedad de la cuenta de origen de una transferencia se valida en `transfer-service` comparando el `customerId` que devuelve ese resumen interno con el del token, no con una cabecera. Un cliente externo no puede falsificar la identidad: el gateway elimina cualquier `X-Customer-Id` entrante y `account-service` ya no lo usa.
 
 Dos detalles que valen la pena saber:
 
 - Spring Security 7 no lee `realm_access.roles` por defecto: su converter solo mira `scope`/`scp`. `SecurityConfig` registra un `JwtAuthenticationConverter` que transforma esos roles en `ROLE_*` en mayúsculas. Sin eso, todo daría 403 aunque el token fuera válido.
-- El `JwtDecoder` se arma con `NimbusJwtDecoder.withJwkSetUri(...)` dentro del bean, en lugar de usar `issuer-uri` directamente, para no descargar el JWKS al arrancar el contexto de los tests. La validación del issuer se añade aparte con `JwtValidators.createDefaultWithIssuer(...)`.
+- El `JwtDecoder` se arma con `NimbusJwtDecoder.withJwkSetUri(...)` dentro del bean, en lugar de usar `issuer-uri` directamente, para no descargar el JWKS al arrancar el contexto de los tests. La validación del issuer se añade aparte con `JwtValidators.createDefaultWithIssuer(...)`, junto con el `JwtAudienceValidator` que comprueba `aud` y `azp`.
 
 Los 401 y 403 se escriben en `application/problem+json` desde `AuthenticationEntryPoint` y `AccessDeniedHandler`, porque los rechaza la cadena de filtros antes de llegar al controller. El `@RestControllerAdvice` cubre las mismas excepciones si algún día se lanzan dentro de él, reutilizando los mismos `type`.
 
@@ -125,7 +127,7 @@ Punto de entrada único en http://localhost:8084. Es un módulo independiente co
 
 El gateway valida el Bearer token contra el mismo realm antes de rutear, con el mismo mapeo de `realm_access.roles` a `ROLE_*` y de `scope` a `SCOPE_*`. Los servicios siguen validando por su cuenta: si alguien los llama directamente, no baja el nivel de seguridad. No se creó un cliente nuevo en Keycloak; sirven los tokens de `account-service` y `transfer-service` descritos arriba.
 
-Las reglas de acceso son: lectura de cuentas con `account_read`, `admin` o `account_internal`; depósitos solo con `admin` o `account_internal`; el resto de escrituras de cuentas con `account_write`, `admin` o `account_internal`; y transferencias con scope y rol a la vez (`transfer.read` con `transfer_read`, `transfer.write` con `transfer_write`). Los 401 y 403 salen en `application/problem+json` con `correlationId`, usando los mismos `type` de los servicios.
+Las reglas de acceso son: lectura de cuentas con `account_read` o `admin`; depósitos solo con `admin`; el resto de escrituras de cuentas con `account_write` o `admin`; y transferencias con scope y rol a la vez (`transfer.read` con `transfer_read`, `transfer.write` con `transfer_write`). `account_internal` no se acepta por el gateway: es un rol exclusivo del service account que llama directamente entre servicios. Los 401 y 403 salen en `application/problem+json` con `correlationId`, usando los mismos `type` de los servicios.
 
 No hay reintentos automáticos en los POST: un 500 del servicio destino se devuelve tal cual al cliente. El retry de la saga `transfer-service` → `account-service` sigue viviendo en `transfer-service`, con sus claves de idempotencia; el gateway no duplica esa lógica.
 
