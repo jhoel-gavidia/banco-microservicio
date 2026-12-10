@@ -1,0 +1,81 @@
+# Overlay de produccion local ("prod-like").
+#
+# Uso:
+#   docker compose -f compose.yaml -f compose.prod-like.yaml --profile prod-like up -d --build
+#
+# Diferencias con el compose de desarrollo:
+# - Keycloak arranca con `start` (no `start-dev`) y sin importar el realm de dev.
+# - Kafka no publica puertos ni anuncia el listener externo.
+# - PostgreSQL no publica puertos; solo queda accesible por la red interna.
+# - Los servicios internos (account-service, transfer-service, Floci) no publican puertos.
+# - Todos los secretos son obligatorios por entorno; no hay defaults.
+# - Keycloak usa su propio rol de base de datos (no el superusuario de PostgreSQL).
+
+services:
+  accounts-db:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?define POSTGRES_SUPERUSER_PASSWORD en .env}
+      ACCOUNTS_DB_PASSWORD: ${ACCOUNTS_DB_PASSWORD:?define ACCOUNTS_DB_PASSWORD en .env}
+      TRANSFERS_DB_PASSWORD: ${TRANSFERS_DB_PASSWORD:?define TRANSFERS_DB_PASSWORD en .env}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?define KEYCLOAK_DB_PASSWORD en .env}
+    ports: !reset []
+
+  kafka:
+    environment:
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:29092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT
+    ports: !reset []
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:29092 --list"]
+
+  keycloak:
+    command:
+      - start
+      - --import-realm
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:?define KEYCLOAK_ADMIN en .env}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?define KEYCLOAK_ADMIN_PASSWORD en .env}
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?define KEYCLOAK_DB_PASSWORD en .env}
+      KC_HOSTNAME: ${KEYCLOAK_HOSTNAME:?define KEYCLOAK_HOSTNAME en .env}
+      KC_HOSTNAME_STRICT: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+    volumes:
+      # Solo se importan realms colocados aqui. El realm de dev queda fuera.
+      - ./keycloak/prod:/opt/keycloak/data/import:ro
+    ports:
+      - "127.0.0.1:${KEYCLOAK_PORT:-8080}:8080"
+
+  floci:
+    ports: !reset []
+
+  account-service:
+    profiles: ["prod-like"]
+    environment:
+      DB_USER: ${ACCOUNTS_DB_USER:-accounts}
+      DB_PASSWORD: ${ACCOUNTS_DB_PASSWORD:?define ACCOUNTS_DB_PASSWORD en .env}
+      KEYCLOAK_ISSUER_URI: ${KEYCLOAK_ISSUER_URI:?define KEYCLOAK_ISSUER_URI en .env}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-bank-api}
+      JWT_ALLOWED_AUTHORIZED_PARTIES: ${JWT_ALLOWED_AUTHORIZED_PARTIES:-account-service,transfer-service}
+    ports: !reset []
+
+  transfer-service:
+    profiles: ["prod-like"]
+    environment:
+      DB_USER: ${TRANSFERS_DB_USER:-transfers}
+      DB_PASSWORD: ${TRANSFERS_DB_PASSWORD:?define TRANSFERS_DB_PASSWORD en .env}
+      KEYCLOAK_ISSUER_URI: ${KEYCLOAK_ISSUER_URI:?define KEYCLOAK_ISSUER_URI en .env}
+      ACCOUNT_CLIENT_SECRET: ${ACCOUNT_CLIENT_SECRET:?define ACCOUNT_CLIENT_SECRET en .env}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-bank-api}
+      JWT_ALLOWED_AUTHORIZED_PARTIES: ${JWT_ALLOWED_AUTHORIZED_PARTIES:-account-service,transfer-service}
+    ports: !reset []
+
+  api-gateway:
+    profiles: ["prod-like"]
+    environment:
+      KEYCLOAK_ISSUER_URI: ${KEYCLOAK_ISSUER_URI:?define KEYCLOAK_ISSUER_URI en .env}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-bank-api}
+      JWT_ALLOWED_AUTHORIZED_PARTIES: ${JWT_ALLOWED_AUTHORIZED_PARTIES:-account-service,transfer-service}
+    ports:
+      - "127.0.0.1:${API_GATEWAY_PORT:-8084}:8084"
