@@ -4,7 +4,8 @@
   "displayName": "Banco",
   "sslRequired": "none",
   "registrationAllowed": false,
-  "accessTokenLifespan": 3600,
+  "bruteForceProtected": true,
+  "accessTokenLifespan": 300,
   "roles": {
     "realm": [
       {
@@ -105,13 +106,13 @@
       "enabled": true,
       "protocol": "openid-connect",
       "publicClient": false,
-      "secret": "account-service-secret",
+      "secret": "dev-account-service-secret",
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": true,
       "implicitFlowEnabled": false,
       "serviceAccountsEnabled": false,
-      "redirectUris": ["*"],
-      "webOrigins": ["*"],
+      "redirectUris": ["http://localhost:8084/*"],
+      "webOrigins": ["http://localhost:8084"],
       "fullScopeAllowed": true,
       "defaultClientScopes": ["roles"],
       "protocolMappers": [
@@ -130,6 +131,18 @@
             "introspection.token.claim": "true",
             "multivalued": "false"
           }
+        },
+        {
+          "name": "bank-api audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "bank-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
         }
       ]
     },
@@ -139,13 +152,13 @@
       "enabled": true,
       "protocol": "openid-connect",
       "publicClient": false,
-      "secret": "transfer-service-secret",
+      "secret": "dev-transfer-service-secret",
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": true,
       "implicitFlowEnabled": false,
       "serviceAccountsEnabled": true,
-      "redirectUris": ["*"],
-      "webOrigins": ["*"],
+      "redirectUris": ["http://localhost:8084/*"],
+      "webOrigins": ["http://localhost:8084"],
       "fullScopeAllowed": true,
       "defaultClientScopes": ["roles"],
       "optionalClientScopes": ["address", "phone", "offline_access", "transfer.read", "transfer.write"],
@@ -164,6 +177,18 @@
             "userinfo.token.claim": "true",
             "introspection.token.claim": "true",
             "multivalued": "false"
+          }
+        },
+        {
+          "name": "bank-api audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "bank-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
           }
         }
       ]

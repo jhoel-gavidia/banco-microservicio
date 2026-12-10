@@ -2,13 +2,10 @@ package com.banco.account_service.security;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
-import org.springframework.web.context.request.RequestContextHolder;
-import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.time.Instant;
 import java.util.List;
@@ -26,7 +23,6 @@ class AuthenticatedCustomerTest {
     @AfterEach
     void tearDown() {
         SecurityContextHolder.clearContext();
-        RequestContextHolder.resetRequestAttributes();
     }
 
     @Test
@@ -52,35 +48,14 @@ class AuthenticatedCustomerTest {
     }
 
     @Test
-    void current_withInternalJwt_usesCustomerIdHeader() {
+    void current_withInternalJwt_doesNotUseCustomerIdHeader() {
         authenticate(jwtWithoutCustomerId(), "ROLE_ACCOUNT_INTERNAL");
-        setRequestWithCustomerId(CUSTOMER_ID.toString());
 
         CustomerContext customer = authenticatedCustomer.current();
 
-        assertThat(customer.customerId()).isEqualTo(CUSTOMER_ID);
+        assertThat(customer.customerId()).isNull();
         assertThat(customer.admin()).isFalse();
         assertThat(customer.internal()).isTrue();
-    }
-
-    @Test
-    void current_withInternalJwtAndNoHeader_throwsIllegalArgument() {
-        authenticate(jwtWithoutCustomerId(), "ROLE_ACCOUNT_INTERNAL");
-        setRequestWithCustomerId(null);
-
-        assertThatThrownBy(authenticatedCustomer::current)
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("X-Customer-Id header is required");
-    }
-
-    @Test
-    void current_withInternalJwtAndInvalidHeader_throwsIllegalArgument() {
-        authenticate(jwtWithoutCustomerId(), "ROLE_ACCOUNT_INTERNAL");
-        setRequestWithCustomerId("not-a-uuid");
-
-        assertThatThrownBy(authenticatedCustomer::current)
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("must be a valid UUID");
     }
 
     @Test
@@ -107,14 +82,6 @@ class AuthenticatedCustomerTest {
         SecurityContextHolder.getContext().setAuthentication(
                 new JwtAuthenticationToken(jwt, granted)
         );
-    }
-
-    private void setRequestWithCustomerId(String value) {
-        MockHttpServletRequest request = new MockHttpServletRequest();
-        if (value != null) {
-            request.addHeader("X-Customer-Id", value);
-        }
-        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
     }
 
     private Jwt jwtWithCustomerId(UUID customerId) {

@@ -172,7 +172,7 @@ class AccountServiceImplTest {
         Account account = Account.open(CUSTOMER_ID, NUMBER, CURRENCY);
         when(accountRepository.findById(accountId)).thenReturn(Optional.of(account));
         when(accountMapper.toSummary(account)).thenReturn(
-                new AccountSummaryResponse(accountId, CURRENCY, account.getStatus())
+                new AccountSummaryResponse(accountId, CUSTOMER_ID, CURRENCY, account.getStatus())
         );
 
         AccountSummaryResponse summary = accountService.getAccountSummary(accountId);

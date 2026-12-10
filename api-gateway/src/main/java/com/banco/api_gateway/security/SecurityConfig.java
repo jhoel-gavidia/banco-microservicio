@@ -14,6 +14,7 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
@@ -29,6 +30,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
@@ -56,15 +58,11 @@ public class SecurityConfig {
                         .requestMatchers("/actuator/health", "/actuator/health/liveness", "/actuator/health/readiness", "/actuator/info")
                         .permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/accounts", "/api/v1/accounts/**")
-                        .access(requireAny(
-                                "ROLE_ADMIN", "ROLE_ACCOUNT_READ", "ROLE_ACCOUNT_INTERNAL"
-                        ))
+                        .access(requireAny("ROLE_ADMIN", "ROLE_ACCOUNT_READ"))
                         .requestMatchers(HttpMethod.POST, "/api/v1/accounts/*/deposits")
-                        .access(requireAny("ROLE_ADMIN", "ROLE_ACCOUNT_INTERNAL"))
+                        .access(requireAny("ROLE_ADMIN"))
                         .requestMatchers(HttpMethod.POST, "/api/v1/accounts", "/api/v1/accounts/**")
-                        .access(requireAny(
-                                "ROLE_ADMIN", "ROLE_ACCOUNT_WRITE", "ROLE_ACCOUNT_INTERNAL"
-                        ))
+                        .access(requireAny("ROLE_ADMIN", "ROLE_ACCOUNT_WRITE"))
                         .requestMatchers(HttpMethod.GET, "/api/v1/transfers", "/api/v1/transfers/**")
                         .access(requireAll("SCOPE_transfer.read", "ROLE_TRANSFER_READ"))
                         .requestMatchers(HttpMethod.POST, "/api/v1/transfers/*/receipts")
@@ -165,10 +163,15 @@ public class SecurityConfig {
     @Bean
     JwtDecoder jwtDecoder(
             @Value("${spring.security.oauth2.resourceserver.jwt.issuer-uri}") String issuerUri,
-            @Value("${spring.security.oauth2.resourceserver.jwt.jwk-set-uri:${spring.security.oauth2.resourceserver.jwt.issuer-uri}/protocol/openid-connect/certs}") String jwkSetUri
+            @Value("${spring.security.oauth2.resourceserver.jwt.jwk-set-uri:${spring.security.oauth2.resourceserver.jwt.issuer-uri}/protocol/openid-connect/certs}") String jwkSetUri,
+            @Value("${security.jwt.audience:bank-api}") String audience,
+            @Value("${security.jwt.allowed-authorized-parties:account-service,transfer-service}") String allowedParties
     ) {
         NimbusJwtDecoder decoder = NimbusJwtDecoder.withJwkSetUri(jwkSetUri).build();
-        decoder.setJwtValidator(JwtValidators.createDefaultWithIssuer(issuerUri));
+        decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
+                JwtValidators.createDefaultWithIssuer(issuerUri),
+                new JwtAudienceValidator(audience, Arrays.asList(allowedParties.split(",")))
+        ));
         return decoder;
     }
 }

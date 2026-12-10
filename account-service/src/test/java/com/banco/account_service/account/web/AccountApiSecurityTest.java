@@ -158,7 +158,7 @@ class AccountApiSecurityTest {
     }
 
     @Test
-    void deposit_asInternalService_usesCustomerIdHeader() throws Exception {
+    void deposit_asInternalService_ignoresCustomerIdHeader() throws Exception {
         authenticate(jwt(List.of("ACCOUNT_INTERNAL"), null, null));
         when(ledgerService.deposit(
                 eq(ACCOUNT_ID), any(BigDecimal.class), eq("EUR"), eq("DEP-1"), eq("idem-web"),
@@ -180,24 +180,35 @@ class AccountApiSecurityTest {
                 eq(ACCOUNT_ID), any(BigDecimal.class), eq("EUR"), eq("DEP-1"), eq("idem-web"),
                 customer.capture()
         );
-        assertThat(customer.getValue().customerId()).isEqualTo(CUSTOMER_ID);
+        assertThat(customer.getValue().customerId()).isNull();
         assertThat(customer.getValue().internal()).isTrue();
     }
 
     @Test
-    void deposit_asInternalServiceWithoutCustomerIdHeader_returnsBadRequest() throws Exception {
+    void deposit_asInternalServiceWithoutCustomerIdHeader_isAllowed() throws Exception {
         authenticate(jwt(List.of("ACCOUNT_INTERNAL"), null, null));
+        when(ledgerService.deposit(
+                eq(ACCOUNT_ID), any(BigDecimal.class), eq("EUR"), eq("DEP-1"), eq("idem-web"),
+                any(CustomerContext.class)
+        )).thenReturn(ledgerResponse());
 
         mockMvc.perform(post("/api/v1/accounts/" + ACCOUNT_ID + "/deposits")
                         .header("Authorization", "Bearer " + TOKEN)
-                        .header("X-Correlation-Id", CORRELATION)
+                        .header("Idempotency-Key", "idem-web")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"amount\":\"10.00\",\"reference\":\"DEP-1\"}"))
-                .andExpect(status().isBadRequest())
+                .andExpect(status().isCreated());
+    }
+
+    @Test
+    void getAccount_withInternalRole_returnsForbidden() throws Exception {
+        authenticate(jwt(List.of("ACCOUNT_INTERNAL"), null, null));
+
+        mockMvc.perform(get("/api/v1/accounts/" + ACCOUNT_ID)
+                        .header("Authorization", "Bearer " + TOKEN))
+                .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.type")
-                        .value("https://banco.local/problems/invalid-argument"))
-                .andExpect(jsonPath("$.detail")
-                        .value("X-Customer-Id header is required for internal calls"));
+                        .value("https://banco.local/problems/forbidden"));
     }
 
     @Test
@@ -224,7 +235,7 @@ class AccountApiSecurityTest {
     void getAccountSummary_asInternal_returnsCurrencyAndStatus() throws Exception {
         authenticate(jwt(List.of("ACCOUNT_INTERNAL"), null, null));
         when(accountService.getAccountSummary(ACCOUNT_ID)).thenReturn(
-                new AccountSummaryResponse(ACCOUNT_ID, "EUR", Status.ACTIVE)
+                new AccountSummaryResponse(ACCOUNT_ID, CUSTOMER_ID, "EUR", Status.ACTIVE)
         );
 
         mockMvc.perform(get("/api/v1/internal/accounts/" + ACCOUNT_ID)
