@@ -2,6 +2,7 @@ package com.banco.account_service.account.web;
 
 import com.banco.account_service.account.Status;
 import com.banco.account_service.account.dto.AccountResponse;
+import com.banco.account_service.account.dto.AccountSummaryResponse;
 import com.banco.account_service.account.service.AccountService;
 import com.banco.account_service.ledger.dto.LedgerEntryResponse;
 import com.banco.account_service.ledger.service.LedgerService;
@@ -38,7 +39,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@WebMvcTest(controllers = {AccountController.class, com.banco.account_service.ledger.web.LedgerController.class})
+@WebMvcTest(controllers = {
+        AccountController.class,
+        InternalAccountController.class,
+        com.banco.account_service.ledger.web.LedgerController.class
+})
 @Import({SecurityConfig.class, AuthenticatedCustomer.class})
 class AccountApiSecurityTest {
 
@@ -156,7 +161,7 @@ class AccountApiSecurityTest {
     void deposit_asInternalService_usesCustomerIdHeader() throws Exception {
         authenticate(jwt(List.of("ACCOUNT_INTERNAL"), null, null));
         when(ledgerService.deposit(
-                eq(ACCOUNT_ID), any(BigDecimal.class), eq("DEP-1"), eq("idem-web"),
+                eq(ACCOUNT_ID), any(BigDecimal.class), eq("EUR"), eq("DEP-1"), eq("idem-web"),
                 any(CustomerContext.class)
         )).thenReturn(ledgerResponse());
 
@@ -166,13 +171,13 @@ class AccountApiSecurityTest {
                         .header("X-Customer-Id", CUSTOMER_ID.toString())
                         .header("Idempotency-Key", "idem-web")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"amount\":\"10.00\",\"reference\":\"DEP-1\"}"))
+                        .content("{\"amount\":\"10.00\",\"currency\":\"EUR\",\"reference\":\"DEP-1\"}"))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.reference").value("DEP-1"));
 
         ArgumentCaptor<CustomerContext> customer = ArgumentCaptor.forClass(CustomerContext.class);
         verify(ledgerService).deposit(
-                eq(ACCOUNT_ID), any(BigDecimal.class), eq("DEP-1"), eq("idem-web"),
+                eq(ACCOUNT_ID), any(BigDecimal.class), eq("EUR"), eq("DEP-1"), eq("idem-web"),
                 customer.capture()
         );
         assertThat(customer.getValue().customerId()).isEqualTo(CUSTOMER_ID);
@@ -193,6 +198,43 @@ class AccountApiSecurityTest {
                         .value("https://banco.local/problems/invalid-argument"))
                 .andExpect(jsonPath("$.detail")
                         .value("X-Customer-Id header is required for internal calls"));
+    }
+
+    @Test
+    void getAccountSummary_withoutToken_returnsUnauthorized() throws Exception {
+        mockMvc.perform(get("/api/v1/internal/accounts/" + ACCOUNT_ID))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+                .andExpect(jsonPath("$.type")
+                        .value("https://banco.local/problems/unauthorized"));
+    }
+
+    @Test
+    void getAccountSummary_withNonInternalRole_returnsForbidden() throws Exception {
+        authenticate(jwt(List.of("ACCOUNT_READ"), CUSTOMER_ID, null));
+
+        mockMvc.perform(get("/api/v1/internal/accounts/" + ACCOUNT_ID)
+                        .header("Authorization", "Bearer " + TOKEN))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.type")
+                        .value("https://banco.local/problems/forbidden"));
+    }
+
+    @Test
+    void getAccountSummary_asInternal_returnsCurrencyAndStatus() throws Exception {
+        authenticate(jwt(List.of("ACCOUNT_INTERNAL"), null, null));
+        when(accountService.getAccountSummary(ACCOUNT_ID)).thenReturn(
+                new AccountSummaryResponse(ACCOUNT_ID, "EUR", Status.ACTIVE)
+        );
+
+        mockMvc.perform(get("/api/v1/internal/accounts/" + ACCOUNT_ID)
+                        .header("Authorization", "Bearer " + TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(ACCOUNT_ID.toString()))
+                .andExpect(jsonPath("$.currency").value("EUR"))
+                .andExpect(jsonPath("$.status").value("ACTIVE"));
+
+        verify(accountService).getAccountSummary(ACCOUNT_ID);
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.banco.account_service.account.service;
 
 import com.banco.account_service.account.Account;
 import com.banco.account_service.account.dto.AccountResponse;
+import com.banco.account_service.account.dto.AccountSummaryResponse;
 import com.banco.account_service.account.exception.AccountAlreadyExistsException;
 import com.banco.account_service.account.exception.AccountNotFoundException;
 import com.banco.account_service.account.mapper.AccountMapper;
@@ -163,6 +164,34 @@ class AccountServiceImplTest {
 
         verify(accountRepository).findById(accountId);
         verify(accountRepository, never()).findByIdAndCustomerId(any(UUID.class), any(UUID.class));
+    }
+
+    @Test
+    void getAccountSummary_whenExists_returnsCurrencyAndStatus() {
+        UUID accountId = UUID.randomUUID();
+        Account account = Account.open(CUSTOMER_ID, NUMBER, CURRENCY);
+        when(accountRepository.findById(accountId)).thenReturn(Optional.of(account));
+        when(accountMapper.toSummary(account)).thenReturn(
+                new AccountSummaryResponse(accountId, CURRENCY, account.getStatus())
+        );
+
+        AccountSummaryResponse summary = accountService.getAccountSummary(accountId);
+
+        assertThat(summary.currency()).isEqualTo(CURRENCY);
+        assertThat(summary.status()).isEqualTo(account.getStatus());
+        verify(accountRepository).findById(accountId);
+        verify(accountRepository, never())
+                .findByIdAndCustomerId(any(UUID.class), any(UUID.class));
+    }
+
+    @Test
+    void getAccountSummary_whenMissing_throwsAccountNotFound() {
+        UUID accountId = UUID.randomUUID();
+        when(accountRepository.findById(accountId)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> accountService.getAccountSummary(accountId))
+                .isInstanceOf(AccountNotFoundException.class)
+                .hasMessageContaining(accountId.toString());
     }
 
     @Test

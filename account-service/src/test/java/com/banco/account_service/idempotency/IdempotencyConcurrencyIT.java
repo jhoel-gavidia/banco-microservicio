@@ -131,7 +131,8 @@ class IdempotencyConcurrencyIT extends PostgresIntegrationTest {
         Future<Object> worker = workerExecutor.submit(() -> {
             try {
                 return ledgerService.deposit(
-                        accountId, AMOUNT, REFERENCE, key, new CustomerContext(customerId, false, false)
+                        accountId, AMOUNT, null, REFERENCE, key,
+                        new CustomerContext(customerId, false, false)
                 );
             } catch (RuntimeException ex) {
                 return ex;

@@ -2,6 +2,7 @@ package com.banco.account_service.account.service;
 
 import com.banco.account_service.account.Account;
 import com.banco.account_service.account.dto.AccountResponse;
+import com.banco.account_service.account.dto.AccountSummaryResponse;
 import com.banco.account_service.account.exception.AccountAlreadyExistsException;
 import com.banco.account_service.account.exception.AccountNotFoundException;
 import com.banco.account_service.account.mapper.AccountMapper;
@@ -66,5 +67,13 @@ public class AccountServiceImpl implements AccountService {
                         .orElseThrow(() -> new AccountNotFoundException(accountId));
 
         return accountMapper.toResponse(account);
+    }
+
+    @Override
+    public AccountSummaryResponse getAccountSummary(UUID accountId) {
+        Account account = accountRepository.findById(accountId)
+                .orElseThrow(() -> new AccountNotFoundException(accountId));
+
+        return accountMapper.toSummary(account);
     }
 }

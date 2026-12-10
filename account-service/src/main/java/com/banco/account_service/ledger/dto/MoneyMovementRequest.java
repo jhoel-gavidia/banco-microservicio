@@ -19,6 +19,9 @@ public record MoneyMovementRequest(
         )
         BigDecimal amount,
 
+        @Size(min = 3, max = 3, message = "currency must be a 3-letter ISO 4217 code")
+        String currency,
+
         @NotBlank(message = "reference is required")
         @Size(max = 100, message = "reference must be at most 100 characters")
         String reference
