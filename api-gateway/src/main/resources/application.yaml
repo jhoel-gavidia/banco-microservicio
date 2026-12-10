@@ -23,6 +23,11 @@ spring:
               predicates:
                 - Path=/api/v1/transfers,/api/v1/transfers/**
 
+security:
+  jwt:
+    audience: ${JWT_AUDIENCE:bank-api}
+    allowed-authorized-parties: "${JWT_ALLOWED_AUTHORIZED_PARTIES:account-service,transfer-service}"
+
 management:
   endpoints:
     web:

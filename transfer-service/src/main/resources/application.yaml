@@ -45,12 +45,17 @@ spring:
         registration:
           account-service:
             client-id: ${ACCOUNT_CLIENT_ID:transfer-service}
-            client-secret: ${ACCOUNT_CLIENT_SECRET:transfer-service-secret}
+            client-secret: ${ACCOUNT_CLIENT_SECRET:dev-transfer-service-secret}
             authorization-grant-type: client_credentials
             scope: openid
         provider:
           account-service:
             token-uri: ${KEYCLOAK_TOKEN_URI:http://localhost:8080/realms/banco/protocol/openid-connect/token}
+
+security:
+  jwt:
+    audience: ${JWT_AUDIENCE:bank-api}
+    allowed-authorized-parties: "${JWT_ALLOWED_AUTHORIZED_PARTIES:account-service,transfer-service}"
 
 outbox:
   publisher:
