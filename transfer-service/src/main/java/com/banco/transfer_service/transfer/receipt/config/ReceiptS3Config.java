@@ -7,6 +7,7 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
+import software.amazon.awssdk.core.checksums.RequestChecksumCalculation;
 import software.amazon.awssdk.core.checksums.ResponseChecksumValidation;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -32,6 +33,10 @@ public class ReceiptS3Config {
                 .responseChecksumValidation(s3.isChecksumValidationEnabled()
                         ? ResponseChecksumValidation.WHEN_SUPPORTED
                         : ResponseChecksumValidation.WHEN_REQUIRED)
+                // No usamos checksums calculados por el SDK (aws-chunked + trailer):
+                // enviamos el SHA-256 explicito en el header y evitamos que el SDK
+                // reenvuelva el cuerpo, algo que emuladores como Floci no validan bien.
+                .requestChecksumCalculation(RequestChecksumCalculation.WHEN_REQUIRED)
                 .overrideConfiguration(ClientOverrideConfiguration.builder()
                         .apiCallTimeout(s3.getApiCallTimeout())
                         .apiCallAttemptTimeout(s3.getApiCallAttemptTimeout())

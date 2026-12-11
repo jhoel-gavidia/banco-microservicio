@@ -5,6 +5,7 @@ import com.banco.account_service.account.exception.AccountAlreadyExistsException
 import com.banco.account_service.account.service.AccountService;
 import com.banco.account_service.support.PostgresIntegrationTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.jdbc.Sql;
 
@@ -15,10 +16,12 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 @Sql(scripts = "/clean-db.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
+@Timeout(value = 60, unit = TimeUnit.SECONDS)
 class AccountConcurrencyIT extends PostgresIntegrationTest {
 
     @Autowired
@@ -50,13 +53,18 @@ class AccountConcurrencyIT extends PostgresIntegrationTest {
 
         int winners = 0;
         int losers = 0;
-        for (Future<Object> future : results) {
-            Object result = future.get();
-            if (result instanceof AccountResponse) {
-                winners++;
-            } else if (result instanceof AccountAlreadyExistsException) {
-                losers++;
+        try {
+            for (Future<Object> future : results) {
+                Object result = future.get(30, TimeUnit.SECONDS);
+                if (result instanceof AccountResponse) {
+                    winners++;
+                } else if (result instanceof AccountAlreadyExistsException) {
+                    losers++;
+                }
             }
+        } finally {
+            // Si un hilo no termina, no dejamos threads vivos colgando la JVM.
+            executor.shutdownNow();
         }
 
         assertThat(winners).as("solo un hilo debe crear la cuenta").isEqualTo(1);
