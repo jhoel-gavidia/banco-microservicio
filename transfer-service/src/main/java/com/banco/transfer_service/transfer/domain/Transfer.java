@@ -63,6 +63,9 @@ public class Transfer {
     @Column(name = "next_attempt_at")
     private Instant nextAttemptAt;
 
+    @Column(name = "attempts", nullable = false)
+    private int attempts;
+
     @Column(name = "correlation_id", nullable = false, length = 128)
     private String correlationId;
 
@@ -104,6 +107,7 @@ public class Transfer {
         requireStatus("mark debited", TransferStatus.PENDING);
         status = TransferStatus.DEBITED;
         nextAttemptAt = null;
+        attempts = 0;
         failureReason = null;
         touch();
     }
@@ -132,6 +136,7 @@ public class Transfer {
         );
         status = TransferStatus.COMPENSATING;
         nextAttemptAt = null;
+        attempts = 0;
         failureReason = truncate(reason);
         touch();
     }
@@ -165,8 +170,23 @@ public class Transfer {
                 TransferStatus.COMPLETING,
                 TransferStatus.COMPENSATING
         );
+        this.attempts = this.attempts + 1;
         this.nextAttemptAt = nextAttemptAt;
         this.failureReason = truncate(reason);
+        touch();
+    }
+
+    public void markManualReview(String reason) {
+        requireStatus(
+                "mark manual review",
+                TransferStatus.PENDING,
+                TransferStatus.DEBITED,
+                TransferStatus.COMPLETING,
+                TransferStatus.COMPENSATING
+        );
+        status = TransferStatus.MANUAL_REVIEW;
+        nextAttemptAt = null;
+        failureReason = truncate(reason);
         touch();
     }
 
