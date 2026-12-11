@@ -122,8 +122,13 @@ transfer:
     enabled: ${TRANSFER_ORCHESTRATOR_ENABLED:true}
     poll-interval: ${TRANSFER_ORCHESTRATOR_POLL_INTERVAL:500ms}
     batch-size: ${TRANSFER_ORCHESTRATOR_BATCH_SIZE:20}
+    max-attempts: ${TRANSFER_ORCHESTRATOR_MAX_ATTEMPTS:5}
     retry-backoff: ${TRANSFER_ORCHESTRATOR_RETRY_BACKOFF:2s}
+    max-backoff: ${TRANSFER_ORCHESTRATOR_MAX_BACKOFF:5m}
+    jitter-factor: ${TRANSFER_ORCHESTRATOR_JITTER_FACTOR:0.25}
     circuit-open-backoff: ${TRANSFER_ORCHESTRATOR_CIRCUIT_OPEN_BACKOFF:30s}
+    stuck-threshold: ${TRANSFER_ORCHESTRATOR_STUCK_THRESHOLD:10m}
+    metrics-refresh-interval: ${TRANSFER_ORCHESTRATOR_METRICS_REFRESH_INTERVAL:10s}
   receipts:
     s3:
       bucket: ${RECEIPT_S3_BUCKET:banco-comprobantes-local}

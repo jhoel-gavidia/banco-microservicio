@@ -141,9 +141,9 @@ Configuración por entorno: `KEYCLOAK_ISSUER_URI`, `ACCOUNT_SERVICE_URL` y `TRAN
 
 `POST /api/v1/transfers` crea la transferencia en `PENDING` y exige `Idempotency-Key`. El hash cubre cliente, cuentas, importe, moneda y referencia: repetir la clave con el mismo cuerpo devuelve la respuesta guardada, y reutilizarla con otro cuerpo da 409. Antes de guardar se comprueba que la cuenta de origen pertenezca al `customerId` del token; una cuenta ajena responde 404.
 
-Un worker revisa periódicamente las transferencias pendientes. La saga hace el débito en la cuenta de origen, el depósito en la de destino y, si el depósito falla, devuelve el importe con un depósito de compensación en la cuenta de origen. Las llamadas usan claves estables `transfer-{id}-debit`, `transfer-{id}-credit` y `transfer-{id}-refund`, así que reintentar después de un corte no duplica cargos. Los estados son `PENDING`, `DEBITED`, `COMPLETING`, `COMPENSATING`, `COMPLETED`, `COMPENSATED` y `FAILED`. Las consultas muestran solo las transferencias propias; `admin` ve todas.
+Un worker revisa periódicamente las transferencias pendientes. La saga hace el débito en la cuenta de origen, el depósito en la de destino y, si el depósito falla, devuelve el importe con un depósito de compensación en la cuenta de origen. Las llamadas usan claves estables `transfer-{id}-debit`, `transfer-{id}-credit` y `transfer-{id}-refund`, así que reintentar después de un corte no duplica cargos. Los estados son `PENDING`, `DEBITED`, `COMPLETING`, `COMPENSATING`, `COMPLETED`, `COMPENSATED`, `FAILED` y `MANUAL_REVIEW`. Este último es terminal: la saga dejó de reintentar porque no pudo concluir si el dinero se movió o porque agotó los intentos de compensación, y requiere intervención humana. Las consultas muestran solo las transferencias propias; `admin` ve todas.
 
-Configuración por entorno: `ACCOUNT_SERVICE_BASE_URL`, `ACCOUNT_SERVICE_CONNECT_TIMEOUT`, `ACCOUNT_SERVICE_READ_TIMEOUT`, `TRANSFER_ORCHESTRATOR_ENABLED`, `TRANSFER_ORCHESTRATOR_POLL_INTERVAL`, `TRANSFER_ORCHESTRATOR_BATCH_SIZE`, `TRANSFER_ORCHESTRATOR_RETRY_BACKOFF` y `TRANSFER_ORCHESTRATOR_CIRCUIT_OPEN_BACKOFF`.
+Configuración por entorno: `ACCOUNT_SERVICE_BASE_URL`, `ACCOUNT_SERVICE_CONNECT_TIMEOUT`, `ACCOUNT_SERVICE_READ_TIMEOUT`, `TRANSFER_ORCHESTRATOR_ENABLED`, `TRANSFER_ORCHESTRATOR_POLL_INTERVAL`, `TRANSFER_ORCHESTRATOR_BATCH_SIZE`, `TRANSFER_ORCHESTRATOR_MAX_ATTEMPTS`, `TRANSFER_ORCHESTRATOR_RETRY_BACKOFF`, `TRANSFER_ORCHESTRATOR_MAX_BACKOFF`, `TRANSFER_ORCHESTRATOR_JITTER_FACTOR`, `TRANSFER_ORCHESTRATOR_CIRCUIT_OPEN_BACKOFF`, `TRANSFER_ORCHESTRATOR_STUCK_THRESHOLD` y `TRANSFER_ORCHESTRATOR_METRICS_REFRESH_INTERVAL`.
 
 ## Eventos
 
@@ -174,14 +174,21 @@ Configuración por entorno: `KAFKA_BOOTSTRAP_SERVERS`, `OUTBOX_TOPIC`, `OUTBOX_P
 
 `transfer-service` llama a `account-service` con `connect-timeout=1s` y `read-timeout=2s`, y envuelve cada llamada en circuit breaker → retry → time limiter → bulkhead, en ese orden. El circuito se abre al 50% de fallos sobre 20 llamadas, espera 30 s y permite 3 llamadas de prueba en half-open. El retry hace 3 intentos totales con backoff exponencial y jitter; no reintenta si el circuito está abierto ni si el bulkhead está lleno. El bulkhead reserva 5 hilos, llega a 10 y admite 20 esperando en cola. El time limiter cancela la llamada a los 3 s.
 
-Un fallo transitorio no marca la transferencia como fallida: queda en `PENDING` con `failure_reason` y `next_attempt_at`, y el worker la reanuda cuando pasa el espaciado. Los fallos de negocio sí avanzan la saga a `FAILED` o inician la compensación. El espaciado del worker se ajusta con `TRANSFER_ORCHESTRATOR_RETRY_BACKOFF` y `TRANSFER_ORCHESTRATOR_CIRCUIT_OPEN_BACKOFF`.
+Los fallos se clasifican antes de decidir:
+
+- **Negocio definitivo** (400/404/409/422): el servicio rechazó la operación y no movió dinero. Un rechazo en el débito pasa a `FAILED`; uno en el crédito inicia la compensación.
+- **Rechazo local** (circuito abierto o bulkhead lleno): la llamada no llegó a ejecutarse. Se reintenta y, al agotar los intentos, un débito pasa a `FAILED` y un crédito se compensa con seguridad.
+- **Ambiguo** (5xx, timeout, conexión caída, 401/403/408/429): no se sabe si la operación se aplicó. Se reintenta; **nunca** se compensa automáticamente. Al agotar los intentos la transferencia pasa a `MANUAL_REVIEW` para que una persona revise el estado real.
+
+Cada etapa tiene su propio contador de intentos (`transfers.attempts`) y el reintento usa backoff exponencial con jitter y techo: base `TRANSFER_ORCHESTRATOR_RETRY_BACKOFF`, máximo `TRANSFER_ORCHESTRATOR_MAX_BACKOFF`, jitter `TRANSFER_ORCHESTRATOR_JITTER_FACTOR` e intentos `TRANSFER_ORCHESTRATOR_MAX_ATTEMPTS`. Al entrar en `COMPENSATING` el contador se reinicia para que la compensación tenga sus propios intentos. Así ninguna transferencia queda en un loop infinito de compensación ni se destruye dinero por un fallo ambiguo. `TRANSFER_ORCHESTRATOR_CIRCUIT_OPEN_BACKOFF` fija el mínimo cuando el circuito está abierto.
 
 La correlación viaja en `X-Correlation-Id`. Si el cliente no la envía, el servicio la genera; se guarda en el MDC, se devuelve en la respuesta, aparece en los `ProblemDetail` y se incluye en los eventos del outbox. La saga persiste el valor en `transfers.correlation_id` y lo restaura al reanudarse, incluso cuando el bulkhead cambia de hilo. Así se puede seguir una misma operación en logs y en Kafka de extremo a extremo sin depender de un tracing distribuido.
 
 Los endpoints `/actuator/health`, `/actuator/metrics` y `/actuator/prometheus` piden Bearer token en ambos servicios. Además de las métricas de Resilience4j (`resilience4j_*`), hay métricas de dominio:
 
-- `transfers.created`, `transfers.saga.completed`, `transfers.saga.compensated`, `transfers.saga.failed` y `transfers.saga.duration`.
-- `transfers.client.retries` por motivo (`circuit_open`, `bulkhead_full`, `unavailable`), `transfers.circuit.state` con etiqueta `state` y `transfers.circuit.transitions` con `from`/`to`.
+- `transfers.created`, `transfers.saga.completed`, `transfers.saga.compensated`, `transfers.saga.failed`, `transfers.saga.manual_review` (etiqueta `cause`) y `transfers.saga.duration`.
+- `transfers.client.retries` y `transfers.compensation.retries` por causa (`circuit_open`, `bulkhead_full`, `unavailable`, `auth`, `server_error`, `business`, `unexpected`), `transfers.circuit.state` con etiqueta `state` y `transfers.circuit.transitions` con `from`/`to`.
+- `transfers.compensating.stuck` (compensaciones que superan `TRANSFER_ORCHESTRATOR_STUCK_THRESHOLD`) y `transfers.compensating.oldest.age.seconds` (edad de la compensación más antigua).
 - `outbox.events.published`, `outbox.events.dlq`, `outbox.events.pending`, `outbox.events.oldest.age.seconds` y `outbox.publish.lag`.
 - `account.movements.recorded` con etiqueta `type` (`CREDIT` o `DEBIT`).
 

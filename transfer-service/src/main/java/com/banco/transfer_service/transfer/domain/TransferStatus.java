@@ -7,5 +7,6 @@ public enum TransferStatus {
     COMPENSATING,
     COMPLETED,
     COMPENSATED,
-    FAILED
+    FAILED,
+    MANUAL_REVIEW
 }

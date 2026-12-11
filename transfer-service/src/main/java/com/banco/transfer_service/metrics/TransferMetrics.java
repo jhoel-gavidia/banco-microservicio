@@ -55,6 +55,14 @@ public class TransferMetrics {
         registry.counter("transfers.client.retries", "kind", kind).increment();
     }
 
+    public void compensationRetry(String cause) {
+        registry.counter("transfers.compensation.retries", "cause", cause).increment();
+    }
+
+    public void manualReview(String cause) {
+        registry.counter("transfers.saga.manual_review", "cause", cause).increment();
+    }
+
     private void recordDuration(String outcome, Instant startedAt) {
         if (startedAt == null) {
             return;

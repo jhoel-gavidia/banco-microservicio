@@ -32,4 +32,9 @@ public interface TransferRepository extends JpaRepository<Transfer, UUID> {
             @Param("now") Instant now,
             Pageable pageable
     );
+
+    long countByStatusAndUpdatedAtBefore(TransferStatus status, Instant cutoff);
+
+    @Query("select min(t.updatedAt) from Transfer t where t.status = :status")
+    Instant findOldestUpdatedAt(@Param("status") TransferStatus status);
 }

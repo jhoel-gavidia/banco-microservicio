@@ -98,6 +98,59 @@ class TransferTest {
     }
 
     @Test
+    void scheduleRetry_incrementsAttempts() {
+        Transfer transfer = transfer(TransferStatus.PENDING, "corr-123");
+
+        transfer.scheduleRetry(Instant.now().plusSeconds(10), "timeout");
+        transfer.scheduleRetry(Instant.now().plusSeconds(20), "timeout");
+
+        assertThat(transfer.getAttempts()).isEqualTo(2);
+    }
+
+    @Test
+    void markDebited_resetsAttempts() {
+        Transfer transfer = transfer(TransferStatus.PENDING, "corr-123");
+        transfer.scheduleRetry(Instant.now().plusSeconds(10), "timeout");
+
+        transfer.markDebited();
+
+        assertThat(transfer.getAttempts()).isZero();
+        assertThat(transfer.getNextAttemptAt()).isNull();
+    }
+
+    @Test
+    void markCompensating_resetsAttempts() {
+        Transfer transfer = transfer(TransferStatus.DEBITED, "corr-123");
+        transfer.scheduleRetry(Instant.now().plusSeconds(10), "timeout");
+
+        transfer.markCompensating("credit failed");
+
+        assertThat(transfer.getStatus()).isEqualTo(TransferStatus.COMPENSATING);
+        assertThat(transfer.getAttempts()).isZero();
+    }
+
+    @Test
+    void markManualReview_fromCompensating_clearsRetryState() {
+        Transfer transfer = transfer(TransferStatus.COMPENSATING, "corr-123");
+        transfer.scheduleRetry(Instant.now().plusSeconds(10), "timeout");
+
+        transfer.markManualReview("ambiguous credit");
+
+        assertThat(transfer.getStatus()).isEqualTo(TransferStatus.MANUAL_REVIEW);
+        assertThat(transfer.getNextAttemptAt()).isNull();
+        assertThat(transfer.getFailureReason()).isEqualTo("ambiguous credit");
+    }
+
+    @Test
+    void markManualReview_fromTerminal_throwsIllegalState() {
+        Transfer transfer = transfer(TransferStatus.COMPLETED, "corr-123");
+
+        assertThatThrownBy(() -> transfer.markManualReview("late"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("mark manual review");
+    }
+
+    @Test
     void markCompleted_fromPending_throwsIllegalState() {
         Transfer transfer = transfer(TransferStatus.PENDING, "corr-123");
 
