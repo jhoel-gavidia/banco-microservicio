@@ -189,7 +189,7 @@ Los endpoints `/actuator/health`, `/actuator/metrics` y `/actuator/prometheus` p
 
 ## Comprobantes de transferencia
 
-`transfer-service` permite subir, listar y descargar comprobantes asociados a una transferencia. Los archivos se guardan en un bucket S3 compatible (Floci en local) y su estado se persiste en `transfer_receipts` (migración V6). El diseño detallado está en `transfer-service/RECEIPT_DECISIONS.md`.
+`transfer-service` permite subir, listar y descargar comprobantes asociados a una transferencia. Los archivos se guardan en un bucket S3 compatible (Floci en local) y su estado se persiste en `transfer_receipts` (migraciones V6 y V7). El diseño detallado está en `transfer-service/RECEIPT_DECISIONS.md`.
 
 ### Endpoints
 
@@ -300,34 +300,35 @@ Variables de servicio dentro de contenedor (ya definidas en `compose.yaml`): `DB
 
 ### CI / GHCR
 
-Workflow: `.github/workflows/ci-images.yml`. Se ejecuta en `push` y `pull_request` con matriz por módulo (`account-service`, `transfer-service`, `api-gateway`). Cada job hace: `mvn -B -ntp test`, build de imagen Docker, scan Trivy, generación de SBOM y, solo en `push` a `main`, login/push a GHCR con tags `sha-<7>` y `latest`. No hay despliegue automático a cloud.
+Workflow: `.github/workflows/ci-images.yml`. Se ejecuta en `push` y `pull_request` con matriz por módulo (`account-service`, `transfer-service`, `api-gateway`). Cada job verifica que Docker esté disponible, ejecuta `mvn -B -ntp verify` (unitarios con Surefire + integración con Failsafe/Testcontainers, con timeout de 30 min), construye la imagen Docker, corre Trivy, genera el SBOM y, solo en `push` a `main`, hace login/push a GHCR con tags `sha-<7>` y `latest`. No hay despliegue automático a cloud.
 
 ## Tests
 
 ```powershell
 # desde account-service/
 
-# solo unitarios, sin Docker:
-.\mvnw.cmd test "-Dtest=AccountServiceImplTest"
+# unitarios (Surefire excluye *IT). AccountServiceApplicationTests usa
+# Testcontainers, asi que igual necesita Docker:
+.\mvnw.cmd test
 
-# todo junto (unitarios + integración):
-.\mvnw.cmd test "-Dtest=AccountServiceImplTest,AccountServiceApplicationTests,AccountRepositoryIT,AccountConcurrencyIT,IdempotencyConcurrencyIT"
+# todo junto (unitarios + integracion) contra PostgreSQL de Testcontainers:
+.\mvnw.cmd clean verify
 
-# uno solo:
-.\mvnw.cmd test "-Dtest=AccountRepositoryIT"
+# una clase de integracion puntual:
+.\mvnw.cmd verify "-Dit.test=AccountRepositoryIT"
 
 # desde transfer-service/
 
-# suite normal (sin Docker/Floci, excluye *IT):
+# unitarios, sin Docker/Floci (Surefire excluye *IT):
 .\mvnw.cmd clean test
 
-# integración de comprobantes con Postgres + Floci (requiere Docker):
-.\mvnw.cmd -DskipITs=false failsafe:integration-test failsafe:verify
+# todo junto (unitarios + integracion de comprobantes con Postgres + Floci):
+.\mvnw.cmd clean verify
 ```
 
-En `api-gateway/` basta `.\mvnw.cmd test`: 15 tests sin Docker. El ruteo se comprueba contra un `HttpServer` embebido, así que no hace falta arrancar los servicios ni Keycloak.
+En `api-gateway/` basta `.\mvnw.cmd test` (o `verify`): 15 tests sin Docker. El ruteo se comprueba contra un `HttpServer` embebido, así que no hace falta arrancar los servicios ni Keycloak.
 
-Con `mvn test` a secas Surefire corre las clases `*Test` y `*Tests`. En `account-service`, `AccountServiceApplicationTests` usa Testcontainers, así que **necesita Docker aunque no se llame `*IT`**; los `*IT` no se corren por defecto y se piden con `-Dtest=...`. En `transfer-service`, Surefire excluye `**/*IT.java` y Failsafe los ejecuta solo cuando se habilita explícitamente (`-DskipITs=false`), para que `mvn clean test` no dependa de Docker/Floci.
+`mvn test` solo llega a la fase `test`, así que Surefire corre `*Test`/`*Tests` y Failsafe no se ejecuta. `mvn verify` agrega `integration-test`/`verify` y corre los `*IT`. Por eso el CI usa `verify`: un fallo de concurrencia, idempotencia o comprobantes ahora rompe el pipeline. En `account-service`, `AccountServiceApplicationTests` también usa Testcontainers, así que incluso `mvn test` necesita Docker; en `transfer-service`, `mvn clean test` no depende de Docker/Floci.
 
 Usamos Testcontainers con `postgres:18-alpine`, la misma imagen del compose. No H2: las regex de los CHECK, `gen_random_uuid()`, el trigger del ledger y el `@Generated` de `createdAt` no se comportan igual. Un test verde en H2 no dice mucho sobre lo que va a pasar en producción.
 
