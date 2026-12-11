@@ -47,6 +47,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -75,7 +76,8 @@ class TransferOrchestratorTest {
                 .thenReturn(List.of(TRANSFER_ID));
         orchestrator = new TransferOrchestrator(
                 repository, client, outboxService, transactionManager, metrics,
-                10, Duration.ofSeconds(2), Duration.ofSeconds(30)
+                10, 5, Duration.ofSeconds(2), Duration.ofMinutes(5), 0.0,
+                Duration.ofSeconds(30)
         );
     }
 
@@ -223,6 +225,140 @@ class TransferOrchestratorTest {
         orchestrator.processPending();
 
         verify(metrics).clientRetry("bulkhead_full");
+    }
+
+    @Test
+    void conflictOnCredit_compensatesImmediately() {
+        Transfer transfer = stubTransfer(TransferStatus.DEBITED);
+        when(client.deposit(any(UUID.class), any(BigDecimal.class),
+                anyString(), anyString(), anyString()))
+                .thenThrow(failure(HttpStatus.CONFLICT));
+
+        orchestrator.processPending();
+
+        assertThat(transfer.getStatus()).isEqualTo(TransferStatus.COMPENSATING);
+        verify(metrics, never()).manualReview(anyString());
+    }
+
+    @Test
+    void ambiguousCreditFailure_isNeverCompensatedAndEndsInManualReview() {
+        Transfer transfer = stubTransfer(TransferStatus.DEBITED);
+        when(client.deposit(any(UUID.class), any(BigDecimal.class),
+                anyString(), anyString(), anyString()))
+                .thenThrow(new AccountServiceUnavailableException("read timeout"));
+
+        processTimes(5);
+
+        assertThat(transfer.getStatus()).isEqualTo(TransferStatus.MANUAL_REVIEW);
+        verify(metrics).manualReview("unavailable");
+        verify(client, never()).deposit(eq(SOURCE), any(BigDecimal.class),
+                anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void authFailureOnPending_isNonConclusiveAndEndsInManualReview() {
+        Transfer transfer = stubTransfer(TransferStatus.PENDING);
+        when(client.withdraw(any(UUID.class), any(BigDecimal.class),
+                anyString(), anyString(), anyString()))
+                .thenThrow(failure(HttpStatus.UNAUTHORIZED));
+
+        processTimes(5);
+
+        assertThat(transfer.getStatus()).isEqualTo(TransferStatus.MANUAL_REVIEW);
+        verify(metrics).manualReview("auth");
+        verify(metrics, never()).failed(any(Instant.class));
+    }
+
+    @Test
+    void localRejectionOnCredit_afterMaxAttemptsCompensates() {
+        Transfer transfer = stubTransfer(TransferStatus.DEBITED);
+        CallNotPermittedException circuitOpen = circuitOpen();
+        when(client.deposit(any(UUID.class), any(BigDecimal.class),
+                anyString(), anyString(), anyString()))
+                .thenThrow(circuitOpen);
+
+        processTimes(5);
+
+        assertThat(transfer.getStatus()).isEqualTo(TransferStatus.COMPENSATING);
+        verify(metrics, never()).manualReview(anyString());
+    }
+
+    @Test
+    void localRejectionOnPending_afterMaxAttemptsFails() {
+        Transfer transfer = stubTransfer(TransferStatus.PENDING);
+        CallNotPermittedException circuitOpen = circuitOpen();
+        when(client.withdraw(any(UUID.class), any(BigDecimal.class),
+                anyString(), anyString(), anyString()))
+                .thenThrow(circuitOpen);
+
+        processTimes(5);
+
+        assertThat(transfer.getStatus()).isEqualTo(TransferStatus.FAILED);
+        verify(metrics).failed(transfer.getCreatedAt());
+    }
+
+    @Test
+    void businessFailureDuringCompensation_retriesThenManualReview() {
+        Transfer transfer = stubTransfer(TransferStatus.COMPENSATING);
+        ReflectionTestUtils.setField(transfer, "failureReason", "credit failed");
+        when(client.deposit(any(UUID.class), any(BigDecimal.class),
+                anyString(), anyString(), anyString()))
+                .thenThrow(failure(HttpStatus.CONFLICT));
+
+        processTimes(5);
+
+        assertThat(transfer.getStatus()).isEqualTo(TransferStatus.MANUAL_REVIEW);
+        verify(metrics, times(4)).compensationRetry("business");
+        verify(metrics).manualReview("business");
+    }
+
+    @Test
+    void serverErrorOnCredit_neverCompensates() {
+        Transfer transfer = stubTransfer(TransferStatus.DEBITED);
+        when(client.deposit(any(UUID.class), any(BigDecimal.class),
+                anyString(), anyString(), anyString()))
+                .thenThrow(failure(HttpStatus.SERVICE_UNAVAILABLE));
+
+        processTimes(5);
+
+        assertThat(transfer.getStatus()).isEqualTo(TransferStatus.MANUAL_REVIEW);
+        verify(metrics).manualReview("server_error");
+        verify(metrics, never()).compensated(any(Instant.class));
+    }
+
+    @Test
+    void compensationRetriesReuseStableRefundIdempotencyKey() {
+        Transfer transfer = stubTransfer(TransferStatus.COMPENSATING);
+        ReflectionTestUtils.setField(transfer, "failureReason", "credit failed");
+        when(client.deposit(any(UUID.class), any(BigDecimal.class),
+                anyString(), anyString(), anyString()))
+                .thenThrow(new AccountServiceUnavailableException("read timeout"))
+                .thenReturn(null);
+
+        processTimes(2);
+
+        assertThat(transfer.getStatus()).isEqualTo(TransferStatus.COMPENSATED);
+        verify(client, times(2)).deposit(
+                SOURCE, AMOUNT, "EUR", "REFUND-TRX-1",
+                "transfer-" + TRANSFER_ID + "-refund"
+        );
+    }
+
+    private void processTimes(int times) {
+        for (int i = 0; i < times; i++) {
+            orchestrator.processPending();
+        }
+    }
+
+    private CallNotPermittedException circuitOpen() {
+        CircuitBreaker circuitBreaker = mock(CircuitBreaker.class);
+        when(circuitBreaker.getName()).thenReturn("accountService");
+        when(circuitBreaker.getCircuitBreakerConfig()).thenReturn(CircuitBreakerConfig.ofDefaults());
+        return CallNotPermittedException.createCallNotPermittedException(circuitBreaker);
+    }
+
+    private AccountServiceException failure(HttpStatus status) {
+        return new AccountServiceException(status, SOURCE, status.getReasonPhrase(), "{}");
     }
 
     private Transfer stubTransfer(TransferStatus status) {
