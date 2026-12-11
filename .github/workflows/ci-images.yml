@@ -16,6 +16,9 @@ jobs:
   build-test-scan:
     name: ${{ matrix.module }}
     runs-on: ubuntu-latest
+    # Los IT levantan Postgres y Floci con Testcontainers; acotamos el job para
+    # que un test colgado no consuma el limite por defecto de 6 horas.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -105,9 +108,16 @@ jobs:
           echo "$dest/bin" >> "$GITHUB_PATH"
           echo "cmd=mvn" >> "$GITHUB_OUTPUT"
 
+      # Testcontainers necesita un daemon de Docker; los runners ubuntu-latest
+      # lo incluyen, pero fallamos rapido si por alguna razon no esta.
+      - name: Verify Docker (Testcontainers)
+        run: docker info > /dev/null
+
+      # 'verify' ejecuta surefire (unitarios) y despues failsafe (*IT).
+      # Un fallo en los IT de concurrencia/idempotencia/receipts rompe el pipeline.
       - name: Run tests
         working-directory: ${{ matrix.module }}
-        run: ${{ steps.maven.outputs.cmd }} -B -ntp test
+        run: ${{ steps.maven.outputs.cmd }} -B -ntp verify
 
       - name: Set image metadata
         id: meta
