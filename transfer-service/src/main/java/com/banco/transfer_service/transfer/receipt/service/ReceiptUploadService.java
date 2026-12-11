@@ -21,7 +21,6 @@ import software.amazon.awssdk.core.exception.ApiCallAttemptTimeoutException;
 import software.amazon.awssdk.core.exception.ApiCallTimeoutException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
-import software.amazon.awssdk.services.s3.model.ChecksumAlgorithm;
 import software.amazon.awssdk.services.s3.model.ChecksumMode;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
@@ -179,7 +178,6 @@ public class ReceiptUploadService {
                     .key(receipt.getObjectKey())
                     .contentType(receipt.getContentType())
                     .contentLength(receipt.getSizeBytes())
-                    .checksumAlgorithm(ChecksumAlgorithm.SHA256)
                     .checksumSHA256(base64Sha256(validated.sha256Hex()))
                     .build();
 
