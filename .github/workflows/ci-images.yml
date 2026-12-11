@@ -115,9 +115,11 @@ jobs:
 
       # 'verify' ejecuta surefire (unitarios) y despues failsafe (*IT).
       # Un fallo en los IT de concurrencia/idempotencia/receipts rompe el pipeline.
+      # El settings redirige 'central' al mirror de Google: los runners comparten
+      # IP y Maven Central responde 429 al resolver el parent POM.
       - name: Run tests
         working-directory: ${{ matrix.module }}
-        run: ${{ steps.maven.outputs.cmd }} -B -ntp verify
+        run: ${{ steps.maven.outputs.cmd }} -B -ntp -s "$GITHUB_WORKSPACE/.github/maven-settings.xml" verify
 
       - name: Set image metadata
         id: meta
