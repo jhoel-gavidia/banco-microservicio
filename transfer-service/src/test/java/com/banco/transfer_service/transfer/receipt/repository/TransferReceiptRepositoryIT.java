@@ -94,6 +94,10 @@ class TransferReceiptRepositoryIT extends PostgresIntegrationTest {
         List<UUID> idsB = fB.get(15, TimeUnit.SECONDS);
         executor.shutdownNow();
 
+        // Cada worker pide como maximo 3 de las 6 filas: ambos deben reclamar
+        // y los conjuntos no pueden solaparse.
+        assertThat(idsA).hasSize(total / 2);
+        assertThat(idsB).hasSize(total / 2);
         assertThat(idsA).doesNotContainAnyElementsOf(idsB);
         assertThat(idsA.size() + idsB.size()).isEqualTo(total);
     }
@@ -102,7 +106,7 @@ class TransferReceiptRepositoryIT extends PostgresIntegrationTest {
         ready.countDown();
         assertThat(start.await(5, TimeUnit.SECONDS)).isTrue();
         return transactionTemplate.execute(status ->
-                receiptRepository.claimPending(workerId, 10, 60, 3)
+                receiptRepository.claimPending(workerId, 3, 60, 3)
                         .stream().map(TransferReceipt::getId).toList());
     }
 
