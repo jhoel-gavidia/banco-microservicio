@@ -2,10 +2,11 @@ package com.banco.transfer_service.transfer.repository;
 
 import com.banco.transfer_service.transfer.domain.Transfer;
 import com.banco.transfer_service.transfer.domain.TransferStatus;
-import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.Collection;
@@ -21,17 +22,45 @@ public interface TransferRepository extends JpaRepository<Transfer, UUID> {
 
     List<Transfer> findAllByOrderByCreatedAtDesc();
 
-    @Query("""
-            select t.id from Transfer t
-            where t.status in :statuses
-              and (t.nextAttemptAt is null or t.nextAttemptAt <= :now)
-            order by t.createdAt asc, t.id asc
-            """)
-    List<UUID> findProcessableIds(
-            @Param("statuses") Collection<TransferStatus> statuses,
+    @Query(value = """
+            SELECT id FROM transfers
+            WHERE status IN (:statuses)
+              AND (next_attempt_at IS NULL OR next_attempt_at <= :now)
+              AND (lease_until IS NULL OR lease_until <= :now)
+            ORDER BY created_at ASC, id ASC
+            LIMIT :limit
+            FOR UPDATE SKIP LOCKED
+            """, nativeQuery = true)
+    List<UUID> findClaimableIds(
+            @Param("statuses") Collection<String> statuses,
             @Param("now") Instant now,
-            Pageable pageable
+            @Param("limit") int limit
     );
+
+    @Modifying
+    @Transactional
+    @Query(value = """
+            UPDATE transfers
+            SET lease_owner = :owner,
+                lease_until = :leaseUntil
+            WHERE id IN (:ids)
+            """, nativeQuery = true)
+    int claim(
+            @Param("ids") Collection<UUID> ids,
+            @Param("owner") String owner,
+            @Param("leaseUntil") Instant leaseUntil
+    );
+
+    @Modifying
+    @Transactional
+    @Query(value = """
+            UPDATE transfers
+            SET lease_owner = NULL,
+                lease_until = NULL
+            WHERE id = :id
+              AND lease_owner = :owner
+            """, nativeQuery = true)
+    int releaseLease(@Param("id") UUID id, @Param("owner") String owner);
 
     long countByStatusAndUpdatedAtBefore(TransferStatus status, Instant cutoff);
 

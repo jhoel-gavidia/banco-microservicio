@@ -149,9 +149,9 @@ El alta está partida en tres fases para no retener una conexión de base de dat
 
 El `complete` que guarda el cuerpo de la respuesta es *best-effort* y ocurre después del commit. Si el proceso muere entre el commit y el `complete`, la clave queda `IN_PROGRESS` con `transfer_id`; el siguiente reintento con la misma clave no vuelve a llamar a `account-service`, recupera la transferencia ya commiteada y vuelve a intentar guardar la respuesta. La migración V9 añade `idempotency_keys.transfer_id` y su índice único parcial; ese enlace es lo que hace el replay seguro.
 
-Un worker revisa periódicamente las transferencias pendientes. La saga hace el débito en la cuenta de origen, el depósito en la de destino y, si el depósito falla, devuelve el importe con un depósito de compensación en la cuenta de origen. Las llamadas usan claves estables `transfer-{id}-debit`, `transfer-{id}-credit` y `transfer-{id}-refund`, así que reintentar después de un corte no duplica cargos. Los estados son `PENDING`, `DEBITED`, `COMPLETING`, `COMPENSATING`, `COMPLETED`, `COMPENSATED`, `FAILED` y `MANUAL_REVIEW`. Este último es terminal: la saga dejó de reintentar porque no pudo concluir si el dinero se movió o porque agotó los intentos de compensación, y requiere intervención humana. Las consultas muestran solo las transferencias propias; `admin` ve todas.
+Un worker revisa periódicamente las transferencias pendientes. Antes de llamar a `account-service` reclama un lote con `SELECT ... FOR UPDATE SKIP LOCKED` y deja `lease_owner`/`lease_until`; así dos instancias del orquestador no procesan la misma saga. Cada transición vuelve a comprobar que la lease sigue vigente, por si expiró durante una llamada remota, y al terminar se libera. Si el worker muere, la lease expira y otra instancia reintenta con las mismas claves de idempotencia. La saga hace el débito en la cuenta de origen, el depósito en la de destino y, si el depósito falla, devuelve el importe con un depósito de compensación en la cuenta de origen. Las llamadas usan claves estables `transfer-{id}-debit`, `transfer-{id}-credit` y `transfer-{id}-refund`, así que reintentar después de un corte no duplica cargos. Los estados son `PENDING`, `DEBITED`, `COMPLETING`, `COMPENSATING`, `COMPLETED`, `COMPENSATED`, `FAILED` y `MANUAL_REVIEW`. Este último es terminal: la saga dejó de reintentar porque no pudo concluir si el dinero se movió o porque agotó los intentos de compensación, y requiere intervención humana. Las consultas muestran solo las transferencias propias; `admin` ve todas.
 
-Configuración por entorno: `ACCOUNT_SERVICE_BASE_URL`, `ACCOUNT_SERVICE_CONNECT_TIMEOUT`, `ACCOUNT_SERVICE_READ_TIMEOUT`, `TRANSFER_ORCHESTRATOR_ENABLED`, `TRANSFER_ORCHESTRATOR_POLL_INTERVAL`, `TRANSFER_ORCHESTRATOR_BATCH_SIZE`, `TRANSFER_ORCHESTRATOR_MAX_ATTEMPTS`, `TRANSFER_ORCHESTRATOR_RETRY_BACKOFF`, `TRANSFER_ORCHESTRATOR_MAX_BACKOFF`, `TRANSFER_ORCHESTRATOR_JITTER_FACTOR`, `TRANSFER_ORCHESTRATOR_CIRCUIT_OPEN_BACKOFF`, `TRANSFER_ORCHESTRATOR_STUCK_THRESHOLD` y `TRANSFER_ORCHESTRATOR_METRICS_REFRESH_INTERVAL`.
+Configuración por entorno: `ACCOUNT_SERVICE_BASE_URL`, `ACCOUNT_SERVICE_CONNECT_TIMEOUT`, `ACCOUNT_SERVICE_READ_TIMEOUT`, `TRANSFER_ORCHESTRATOR_ENABLED`, `TRANSFER_ORCHESTRATOR_POLL_INTERVAL`, `TRANSFER_ORCHESTRATOR_BATCH_SIZE`, `TRANSFER_ORCHESTRATOR_MAX_ATTEMPTS`, `TRANSFER_ORCHESTRATOR_RETRY_BACKOFF`, `TRANSFER_ORCHESTRATOR_MAX_BACKOFF`, `TRANSFER_ORCHESTRATOR_JITTER_FACTOR`, `TRANSFER_ORCHESTRATOR_CIRCUIT_OPEN_BACKOFF`, `TRANSFER_ORCHESTRATOR_LEASE_DURATION`, `TRANSFER_ORCHESTRATOR_STUCK_THRESHOLD` y `TRANSFER_ORCHESTRATOR_METRICS_REFRESH_INTERVAL`.
 
 ## Eventos
 
@@ -164,7 +164,15 @@ Cada servicio publica en su propio tópico. `account-service` usa `account.movem
 
 `eventType` va en el payload y también en la columna `event_type` del outbox. Cada `eventId` es único y es la clave de deduplicación del consumidor: la entrega es `at-least-once`, así que un mismo evento puede llegar dos veces. Guarda los `eventId` procesados y descarta los repetidos antes de aplicar el efecto.
 
-La escritura del evento y la de la cuenta o el asiento ocurren en la misma transacción de PostgreSQL. El registro queda en `outbox_events` y un publicador periódico reclama un lote con `FOR UPDATE SKIP LOCKED`, publica y marca `published_at`. Si Kafka cae, la fila sigue pendiente con `attempts` y `next_attempt_at`; al volver se reanuda con backoff. Tras agotar `max-attempts` el evento va a `<topic>.dlq` (`account.movements.v1.dlq` o `transfer.events.v1.dlq`) y se marca como publicado para no bloquear la cola. Con varias instancias, cada una toma filas distintas.
+La escritura del evento y la de la cuenta o el asiento ocurren en la misma transacción de PostgreSQL. El registro queda en `outbox_events` y un publicador periódico trabaja en tres pasos separados:
+
+1. **Claim corto**: reclama un lote con `FOR UPDATE SKIP LOCKED`, lo marca con `claimed_by`/`claimed_until` y commitea. Solo entran eventos vencidos (`next_attempt_at`) y sin lease vigente.
+2. **Envío fuera de transacción**: publica cada evento en Kafka sin retener locks ni conexiones. La entrega es `at-least-once`; el consumidor deduplica por `eventId`.
+3. **Commit de estado**: en otra transacción marca `published_at` (éxito), incrementa `attempts` y reprograma (fallo) o marca `dead_lettered_at` (DLQ). `published_at` y `dead_lettered_at` son estados excluyentes: un evento en DLQ **no** cuenta como publicado.
+
+El orden por agregado se conserva: un evento no se reclama mientras otro anterior del mismo `aggregate_id` siga sin publicar. Un evento fallido o en DLQ bloquea a sus posteriores hasta que se resuelva o la retención lo elimine. Si Kafka cae, la fila sigue pendiente con backoff; tras agotar `max-attempts` se envía a `<topic>.dlq` (`account.movements.v1.dlq` o `transfer.events.v1.dlq`) y se marca `dead_lettered_at`, sin fingir que se publicó. Con varias instancias, cada una reclama filas distintas y el lease permite recuperar el lote de una instancia caída.
+
+La retención purga en lotes los eventos publicados y los dead-lettered antiguos (`OUTBOX_RETENTION_PUBLISHED`, `OUTBOX_RETENTION_DLQ`), de modo que la tabla no crece sin límite. Los eventos pendientes nunca se purgan.
 
 Para ver el flujo en local:
 
@@ -176,7 +184,7 @@ docker exec banco-kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-ser
 
 `transfer-service` usa `transfer.events.v1` con clave `transferId`. Emite `TransferInitiated`, `TransferDebited`, `TransferCompleted` y `TransferCompensated`; todos llevan `transferId`, `customerId`, `correlationId`, importe y moneda, y el de compensación incluye el motivo. La lógica de outbox, idempotencia y deduplicación está duplicada en cada servicio a propósito: ninguno depende del código del otro.
 
-Configuración por entorno: `KAFKA_BOOTSTRAP_SERVERS`, `OUTBOX_TOPIC`, `OUTBOX_PUBLISHER_ENABLED`, `OUTBOX_BATCH_SIZE`, `OUTBOX_POLL_INTERVAL`, `OUTBOX_MAX_ATTEMPTS`, `OUTBOX_RETRY_BACKOFF`, `OUTBOX_METRICS_REFRESH_INTERVAL` y `OUTBOX_STALE_THRESHOLD`. El productor usa `acks=all` e idempotencia; `max.block.ms` y `delivery.timeout.ms` están acotados para que una caída del broker no deje al publicador esperando un minuto por evento.
+Configuración por entorno: `KAFKA_BOOTSTRAP_SERVERS`, `OUTBOX_TOPIC`, `OUTBOX_PUBLISHER_ENABLED`, `OUTBOX_BATCH_SIZE`, `OUTBOX_POLL_INTERVAL`, `OUTBOX_MAX_ATTEMPTS`, `OUTBOX_RETRY_BACKOFF`, `OUTBOX_CLAIM_TIMEOUT`, `OUTBOX_METRICS_REFRESH_INTERVAL`, `OUTBOX_STALE_THRESHOLD`, `OUTBOX_RETENTION_ENABLED`, `OUTBOX_RETENTION_PUBLISHED`, `OUTBOX_RETENTION_DLQ`, `OUTBOX_RETENTION_BATCH_SIZE` y `OUTBOX_RETENTION_PURGE_INTERVAL`. El productor usa `acks=all` e idempotencia; `max.block.ms` y `delivery.timeout.ms` están acotados para que una caída del broker no deje al publicador esperando un minuto por evento.
 
 ## Resiliencia y observabilidad
 
@@ -197,10 +205,10 @@ Los endpoints `/actuator/health`, `/actuator/metrics` y `/actuator/prometheus` p
 - `transfers.created`, `transfers.saga.completed`, `transfers.saga.compensated`, `transfers.saga.failed`, `transfers.saga.manual_review` (etiqueta `cause`) y `transfers.saga.duration`.
 - `transfers.client.retries` y `transfers.compensation.retries` por causa (`circuit_open`, `bulkhead_full`, `unavailable`, `auth`, `server_error`, `business`, `unexpected`), `transfers.circuit.state` con etiqueta `state` y `transfers.circuit.transitions` con `from`/`to`.
 - `transfers.compensating.stuck` (compensaciones que superan `TRANSFER_ORCHESTRATOR_STUCK_THRESHOLD`) y `transfers.compensating.oldest.age.seconds` (edad de la compensación más antigua).
-- `outbox.events.published`, `outbox.events.dlq`, `outbox.events.pending`, `outbox.events.oldest.age.seconds` y `outbox.publish.lag`.
+- `outbox.events.published`, `outbox.events.dlq`, `outbox.events.dlq.pending`, `outbox.events.retries`, `outbox.events.purged`, `outbox.events.pending`, `outbox.events.oldest.age.seconds` y `outbox.publish.lag`.
 - `account.movements.recorded` con etiqueta `type` (`CREDIT` o `DEBIT`).
 
-`GET /actuator/health` incluye el componente `outbox`. Si el evento pendiente más antiguo supera `OUTBOX_STALE_THRESHOLD` (1 minuto por defecto), el estado general pasa a `DOWN` y el detalle muestra `pending`, `oldestPendingAgeSeconds` y `staleThresholdSeconds`. Esto detecta que el publicador dejó de publicar, no solo que la base de datos responda.
+`GET /actuator/health` incluye el componente `outbox`. Si el evento pendiente más antiguo supera `OUTBOX_STALE_THRESHOLD` (1 minuto por defecto), el estado general pasa a `DOWN` y el detalle muestra `pending`, `deadLettered`, `oldestPendingAgeSeconds` y `staleThresholdSeconds`. Esto detecta que el publicador dejó de publicar, no solo que la base de datos responda.
 
 ## Comprobantes de transferencia
 

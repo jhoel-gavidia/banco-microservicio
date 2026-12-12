@@ -65,10 +65,17 @@ outbox:
   poll-interval: ${OUTBOX_POLL_INTERVAL:500ms}
   max-attempts: ${OUTBOX_MAX_ATTEMPTS:5}
   retry-backoff: ${OUTBOX_RETRY_BACKOFF:1s}
+  claim-timeout: ${OUTBOX_CLAIM_TIMEOUT:30s}
   metrics:
     refresh-interval: ${OUTBOX_METRICS_REFRESH_INTERVAL:5s}
   health:
     stale-threshold: ${OUTBOX_STALE_THRESHOLD:1m}
+  retention:
+    enabled: ${OUTBOX_RETENTION_ENABLED:true}
+    published: ${OUTBOX_RETENTION_PUBLISHED:7d}
+    dlq: ${OUTBOX_RETENTION_DLQ:30d}
+    batch-size: ${OUTBOX_RETENTION_BATCH_SIZE:500}
+    purge-interval: ${OUTBOX_RETENTION_PURGE_INTERVAL:1h}
 
 account-service:
   base-url: ${ACCOUNT_SERVICE_BASE_URL:http://localhost:8081}
@@ -127,6 +134,7 @@ transfer:
     max-backoff: ${TRANSFER_ORCHESTRATOR_MAX_BACKOFF:5m}
     jitter-factor: ${TRANSFER_ORCHESTRATOR_JITTER_FACTOR:0.25}
     circuit-open-backoff: ${TRANSFER_ORCHESTRATOR_CIRCUIT_OPEN_BACKOFF:30s}
+    lease-duration: ${TRANSFER_ORCHESTRATOR_LEASE_DURATION:30s}
     stuck-threshold: ${TRANSFER_ORCHESTRATOR_STUCK_THRESHOLD:10m}
     metrics-refresh-interval: ${TRANSFER_ORCHESTRATOR_METRICS_REFRESH_INTERVAL:10s}
   receipts:

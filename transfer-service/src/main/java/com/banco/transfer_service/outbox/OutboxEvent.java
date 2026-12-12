@@ -53,6 +53,15 @@ public class OutboxEvent {
     @Column(name = "next_attempt_at", nullable = false)
     private Instant nextAttemptAt;
 
+    @Column(name = "claimed_by", length = 100)
+    private String claimedBy;
+
+    @Column(name = "claimed_until")
+    private Instant claimedUntil;
+
+    @Column(name = "dead_lettered_at")
+    private Instant deadLetteredAt;
+
     @org.hibernate.annotations.Generated(
             event = org.hibernate.generator.EventType.INSERT
     )
@@ -89,12 +98,27 @@ public class OutboxEvent {
         );
     }
 
+    public void claim(String owner, Instant until) {
+        this.claimedBy = owner;
+        this.claimedUntil = until;
+    }
+
     public void markPublished(Instant at) {
         this.publishedAt = at;
+        this.claimedBy = null;
+        this.claimedUntil = null;
     }
 
     public void markFailed(Instant nextAttempt) {
         this.attempts++;
         this.nextAttemptAt = nextAttempt;
+        this.claimedBy = null;
+        this.claimedUntil = null;
+    }
+
+    public void markDeadLettered(Instant at) {
+        this.deadLetteredAt = at;
+        this.claimedBy = null;
+        this.claimedUntil = null;
     }
 }

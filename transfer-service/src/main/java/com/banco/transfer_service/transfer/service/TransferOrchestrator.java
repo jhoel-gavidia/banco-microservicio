@@ -18,7 +18,6 @@ import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -29,7 +28,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 
 @Slf4j
 @Component
@@ -52,13 +51,14 @@ public class TransferOrchestrator {
     private final OutboxService outboxService;
     private final TransactionTemplate transactionTemplate;
     private final TransferMetrics metrics;
-    private final ReentrantLock lock = new ReentrantLock();
+    private final String owner = UUID.randomUUID().toString();
     private final int batchSize;
     private final int maxAttempts;
     private final Duration retryBackoff;
     private final Duration maxBackoff;
     private final double jitterFactor;
     private final Duration circuitOpenBackoff;
+    private final Duration leaseDuration;
 
     public TransferOrchestrator(
             TransferRepository repository,
@@ -71,7 +71,8 @@ public class TransferOrchestrator {
             @Value("${transfer.orchestrator.retry-backoff}") Duration retryBackoff,
             @Value("${transfer.orchestrator.max-backoff:5m}") Duration maxBackoff,
             @Value("${transfer.orchestrator.jitter-factor:0.25}") double jitterFactor,
-            @Value("${transfer.orchestrator.circuit-open-backoff}") Duration circuitOpenBackoff
+            @Value("${transfer.orchestrator.circuit-open-backoff}") Duration circuitOpenBackoff,
+            @Value("${transfer.orchestrator.lease-duration:30s}") Duration leaseDuration
     ) {
         this.repository = repository;
         this.accountServiceClient = accountServiceClient;
@@ -84,32 +85,66 @@ public class TransferOrchestrator {
         this.maxBackoff = maxBackoff;
         this.jitterFactor = Math.max(0, jitterFactor);
         this.circuitOpenBackoff = circuitOpenBackoff;
+        this.leaseDuration = leaseDuration;
     }
 
     @Scheduled(fixedDelayString = "${transfer.orchestrator.poll-interval:500ms}")
     public void processPending() {
-        if (!lock.tryLock()) {
-            return;
-        }
         try {
-            List<UUID> ids = repository.findProcessableIds(
-                    PROCESSABLE, Instant.now(), PageRequest.of(0, batchSize)
-            );
+            List<UUID> ids = claimBatch();
             for (UUID id : ids) {
-                process(id);
+                try {
+                    process(id);
+                } finally {
+                    releaseLease(id);
+                }
             }
         } catch (Exception ex) {
             log.error("Could not run transfer orchestrator", ex);
-        } finally {
-            lock.unlock();
+        }
+    }
+
+    /**
+     * Reclama un lote con lease. El SELECT ... FOR UPDATE SKIP LOCKED y el
+     * UPDATE ocurren en la misma transaccion corta, antes de llamar a
+     * account-service, para no retener la conexion durante la llamada remota.
+     */
+    private List<UUID> claimBatch() {
+        Instant now = Instant.now();
+        Instant leaseUntil = now.plus(leaseDuration);
+        List<String> statuses = PROCESSABLE.stream().map(Enum::name).toList();
+        try {
+            List<UUID> claimed = transactionTemplate.execute(status -> {
+                List<UUID> ids = repository.findClaimableIds(statuses, now, batchSize);
+                if (!ids.isEmpty()) {
+                    repository.claim(ids, owner, leaseUntil);
+                }
+                return ids;
+            });
+            return claimed == null ? List.of() : claimed;
+        } catch (Exception ex) {
+            log.error("Could not claim transfers", ex);
+            return List.of();
+        }
+    }
+
+    private void releaseLease(UUID id) {
+        try {
+            transactionTemplate.executeWithoutResult(
+                    status -> repository.releaseLease(id, owner)
+            );
+        } catch (Exception ex) {
+            log.warn("Could not release lease for transfer {}", id, ex);
         }
     }
 
     private void process(UUID id) {
-        TransferData data = repository.findById(id).map(TransferData::from).orElse(null);
-        if (data == null) {
+        Transfer transfer = repository.findById(id).orElse(null);
+        if (transfer == null || !transfer.isLeaseHeldBy(owner, Instant.now())) {
+            log.warn("Transfer {} is not held by this worker; skipping", id);
             return;
         }
+        TransferData data = TransferData.from(transfer);
 
         if (data.correlationId() != null && !data.correlationId().isBlank()) {
             CorrelationContext.set(data.correlationId());
@@ -274,12 +309,25 @@ public class TransferOrchestrator {
         return Duration.ofMillis(Math.max(1L, (long) (cappedMillis * jitter)));
     }
 
-    private void applyRetry(UUID id, Instant nextAttempt, String reason) {
+    /**
+     * Aplica una transicion solo si seguimos siendo el dueno del lease. Si la
+     * lease expiro durante una llamada remota, otro worker puede reintentar con
+     * la misma idempotency key; aqui no se pisa el estado ajeno.
+     */
+    private void withClaimedTransfer(UUID id, Consumer<Transfer> action) {
         transactionTemplate.executeWithoutResult(status -> {
-            Transfer transfer = repository.findById(id).orElseThrow();
-            transfer.scheduleRetry(nextAttempt, reason);
+            Transfer transfer = repository.findById(id).orElse(null);
+            if (transfer == null || !transfer.isLeaseHeldBy(owner, Instant.now())) {
+                log.warn("Transfer {} is no longer leased by this worker; skipping update", id);
+                return;
+            }
+            action.accept(transfer);
             repository.save(transfer);
         });
+    }
+
+    private void applyRetry(UUID id, Instant nextAttempt, String reason) {
+        withClaimedTransfer(id, transfer -> transfer.scheduleRetry(nextAttempt, reason));
     }
 
     private void debit(TransferData data) {
@@ -319,8 +367,7 @@ public class TransferOrchestrator {
     }
 
     private void applyDebited(TransferData data) {
-        transactionTemplate.executeWithoutResult(status -> {
-            Transfer transfer = repository.findById(data.id()).orElseThrow();
+        withClaimedTransfer(data.id(), transfer -> {
             transfer.markDebited();
             outboxService.record(new TransferDebitedEvent(
                     UUID.randomUUID(),
@@ -332,13 +379,11 @@ public class TransferOrchestrator {
                     Instant.now(),
                     transfer.getCorrelationId()
             ));
-            repository.save(transfer);
         });
     }
 
     private void applyCompleted(TransferData data) {
-        transactionTemplate.executeWithoutResult(status -> {
-            Transfer transfer = repository.findById(data.id()).orElseThrow();
+        withClaimedTransfer(data.id(), transfer -> {
             if (transfer.getStatus() == TransferStatus.DEBITED) {
                 transfer.markCompleting();
             }
@@ -354,22 +399,16 @@ public class TransferOrchestrator {
                     Instant.now(),
                     transfer.getCorrelationId()
             ));
-            repository.save(transfer);
             metrics.completed(transfer.getCreatedAt());
         });
     }
 
     private void applyCompensating(UUID id, String reason) {
-        transactionTemplate.executeWithoutResult(status -> {
-            Transfer transfer = repository.findById(id).orElseThrow();
-            transfer.markCompensating(reason);
-            repository.save(transfer);
-        });
+        withClaimedTransfer(id, transfer -> transfer.markCompensating(reason));
     }
 
     private void applyCompensated(UUID id) {
-        transactionTemplate.executeWithoutResult(status -> {
-            Transfer transfer = repository.findById(id).orElseThrow();
+        withClaimedTransfer(id, transfer -> {
             transfer.markCompensated();
             outboxService.record(new TransferCompensatedEvent(
                     UUID.randomUUID(),
@@ -382,16 +421,13 @@ public class TransferOrchestrator {
                     Instant.now(),
                     transfer.getCorrelationId()
             ));
-            repository.save(transfer);
             metrics.compensated(transfer.getCreatedAt());
         });
     }
 
     private void applyFailed(UUID id, String reason) {
-        transactionTemplate.executeWithoutResult(status -> {
-            Transfer transfer = repository.findById(id).orElseThrow();
+        withClaimedTransfer(id, transfer -> {
             transfer.markFailed(reason);
-            repository.save(transfer);
             metrics.failed(transfer.getCreatedAt());
         });
     }
@@ -401,10 +437,8 @@ public class TransferOrchestrator {
                 "Transfer {} exhausted retries ({}); moving to MANUAL_REVIEW: {}",
                 id, cause, reason
         );
-        transactionTemplate.executeWithoutResult(status -> {
-            Transfer transfer = repository.findById(id).orElseThrow();
+        withClaimedTransfer(id, transfer -> {
             transfer.markManualReview(reason);
-            repository.save(transfer);
             metrics.manualReview(cause);
         });
     }

@@ -5,10 +5,14 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
@@ -30,28 +34,34 @@ class OutboxPublisherTest {
     private final OutboxEventRepository repository = mock(OutboxEventRepository.class);
     private final KafkaTemplate<String, String> kafkaTemplate = mock(KafkaTemplate.class);
     private final OutboxMetrics metrics = mock(OutboxMetrics.class);
+    private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
 
     private OutboxPublisher publisher;
 
     @BeforeEach
     void setUp() {
-        publisher = new OutboxPublisher(repository, kafkaTemplate, metrics);
+        when(transactionManager.getTransaction(any(TransactionDefinition.class)))
+                .thenReturn(new SimpleTransactionStatus());
+        publisher = new OutboxPublisher(repository, kafkaTemplate, metrics, transactionManager);
         ReflectionTestUtils.setField(publisher, "topic", TOPIC);
         ReflectionTestUtils.setField(publisher, "batchSize", 10);
         ReflectionTestUtils.setField(publisher, "maxAttempts", 3);
         ReflectionTestUtils.setField(publisher, "retryBackoff", Duration.ofSeconds(1));
+        ReflectionTestUtils.setField(publisher, "claimTimeout", Duration.ofSeconds(30));
     }
 
     @Test
     void publishPending_whenSendSucceeds_marksPublishedAndRecordsMetric() {
         OutboxEvent event = newEvent();
-        when(repository.findPending(any(Instant.class), anyInt())).thenReturn(List.of(event));
+        when(repository.claimPending(any(Instant.class), anyInt())).thenReturn(List.of(event));
+        when(repository.findById(event.getId())).thenReturn(Optional.of(event));
         when(kafkaTemplate.send(anyString(), anyString(), anyString()))
                 .thenReturn(CompletableFuture.completedFuture(null));
 
         publisher.publishPending();
 
         assertThat(event.getPublishedAt()).isNotNull();
+        assertThat(event.getDeadLetteredAt()).isNull();
         assertThat(event.getAttempts()).isZero();
         verify(kafkaTemplate).send(TOPIC, event.getAggregateId().toString(), event.getPayload());
         verify(metrics).published(any(Duration.class));
@@ -61,22 +71,26 @@ class OutboxPublisherTest {
     @Test
     void publishPending_whenSendFails_schedulesRetryWithBackoff() {
         OutboxEvent event = newEvent();
-        when(repository.findPending(any(Instant.class), anyInt())).thenReturn(List.of(event));
+        when(repository.claimPending(any(Instant.class), anyInt())).thenReturn(List.of(event));
+        when(repository.findById(event.getId())).thenReturn(Optional.of(event));
         when(kafkaTemplate.send(anyString(), anyString(), anyString()))
                 .thenReturn(CompletableFuture.failedFuture(new RuntimeException("kafka down")));
 
         publisher.publishPending();
 
         assertThat(event.getPublishedAt()).isNull();
+        assertThat(event.getDeadLetteredAt()).isNull();
         assertThat(event.getAttempts()).isEqualTo(1);
         assertThat(event.getNextAttemptAt()).isAfter(event.getOccurredAt());
         verify(metrics, never()).published(any(Duration.class));
+        verify(metrics).retried();
     }
 
     @Test
-    void publishPending_whenMaxAttemptsAreExceeded_sendsToDlq() {
+    void publishPending_whenMaxAttemptsAreExceeded_sendsToDlqWithoutMarkingPublished() {
         OutboxEvent event = newEvent();
-        when(repository.findPending(any(Instant.class), anyInt())).thenReturn(List.of(event));
+        when(repository.claimPending(any(Instant.class), anyInt())).thenReturn(List.of(event));
+        when(repository.findById(event.getId())).thenReturn(Optional.of(event));
         when(kafkaTemplate.send(anyString(), anyString(), anyString())).thenAnswer(invocation -> {
             if (invocation.getArgument(0, String.class).endsWith(".dlq")) {
                 return CompletableFuture.completedFuture(null);
@@ -89,7 +103,9 @@ class OutboxPublisherTest {
         publisher.publishPending();
 
         assertThat(event.getAttempts()).isEqualTo(2);
-        assertThat(event.getPublishedAt()).isNotNull();
+        assertThat(event.getPublishedAt()).isNull();
+        assertThat(event.getDeadLetteredAt()).isNotNull();
+        assertThat(event.getClaimedBy()).isNull();
 
         ArgumentCaptor<String> topics = ArgumentCaptor.forClass(String.class);
         verify(kafkaTemplate, times(4)).send(topics.capture(), anyString(), anyString());
@@ -100,7 +116,8 @@ class OutboxPublisherTest {
     @Test
     void publishPending_whenDlqAlsoFails_keepsEventPending() {
         OutboxEvent event = newEvent();
-        when(repository.findPending(any(Instant.class), anyInt())).thenReturn(List.of(event));
+        when(repository.claimPending(any(Instant.class), anyInt())).thenReturn(List.of(event));
+        when(repository.findById(event.getId())).thenReturn(Optional.of(event));
         when(kafkaTemplate.send(anyString(), anyString(), anyString()))
                 .thenReturn(CompletableFuture.failedFuture(new RuntimeException("kafka down")));
 
@@ -109,6 +126,7 @@ class OutboxPublisherTest {
         publisher.publishPending();
 
         assertThat(event.getPublishedAt()).isNull();
+        assertThat(event.getDeadLetteredAt()).isNull();
         assertThat(event.getAttempts()).isEqualTo(3);
         verify(metrics, never()).deadLettered();
     }

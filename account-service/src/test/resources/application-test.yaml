@@ -20,6 +20,8 @@ spring:
 outbox:
   publisher:
     enabled: false
+  retention:
+    enabled: false
 
 # Nota: en Spring Boot 4 ya no existe @AutoConfigureTestDatabase ni la
 # propiedad 'spring.test.database.replace' de Boot 3.x. El reemplazo
