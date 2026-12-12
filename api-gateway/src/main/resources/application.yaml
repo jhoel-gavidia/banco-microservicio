@@ -28,11 +28,28 @@ security:
     audience: ${JWT_AUDIENCE:bank-api}
     allowed-authorized-parties: "${JWT_ALLOWED_AUTHORIZED_PARTIES:account-service,transfer-service}"
 
+gateway:
+  rate-limit:
+    enabled: ${GATEWAY_RATE_LIMIT_ENABLED:true}
+    capacity: ${GATEWAY_RATE_LIMIT_CAPACITY:120}
+    period: ${GATEWAY_RATE_LIMIT_PERIOD:1m}
+    max-entries: ${GATEWAY_RATE_LIMIT_MAX_ENTRIES:10000}
+  upstream:
+    connect-timeout: ${GATEWAY_UPSTREAM_CONNECT_TIMEOUT:2s}
+    read-timeout: ${GATEWAY_UPSTREAM_READ_TIMEOUT:10s}
+    routes:
+      account-service:
+        connect-timeout: ${GATEWAY_ACCOUNT_CONNECT_TIMEOUT:2s}
+        read-timeout: ${GATEWAY_ACCOUNT_READ_TIMEOUT:10s}
+      transfer-service:
+        connect-timeout: ${GATEWAY_TRANSFER_CONNECT_TIMEOUT:2s}
+        read-timeout: ${GATEWAY_TRANSFER_READ_TIMEOUT:30s}
+
 management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics,prometheus
+        include: health,metrics,prometheus
   endpoint:
     health:
       probes:

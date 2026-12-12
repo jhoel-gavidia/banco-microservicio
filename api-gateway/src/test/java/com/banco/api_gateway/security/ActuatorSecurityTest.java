@@ -4,8 +4,16 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -14,8 +22,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 class ActuatorSecurityTest {
 
+    private static final String TOKEN = "actuator-token";
+
     @Autowired
     private MockMvc mockMvc;
+
+    @MockitoBean
+    private JwtDecoder jwtDecoder;
 
     @Test
     void liveness_withoutToken_isPublic() throws Exception {
@@ -41,8 +54,53 @@ class ActuatorSecurityTest {
     }
 
     @Test
+    void info_withoutToken_isNotPublic() throws Exception {
+        mockMvc.perform(get("/actuator/info"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void info_withToken_isDenied() throws Exception {
+        authenticate("ACTUATOR_READ");
+
+        mockMvc.perform(get("/actuator/info")
+                        .header("Authorization", "Bearer " + TOKEN))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
     void metrics_withoutToken_requiresAuthentication() throws Exception {
         mockMvc.perform(get("/actuator/metrics"))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void metrics_withoutAdminRole_isForbidden() throws Exception {
+        authenticate("ACCOUNT_READ");
+
+        mockMvc.perform(get("/actuator/metrics")
+                        .header("Authorization", "Bearer " + TOKEN))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void metrics_withAdminRole_isAllowed() throws Exception {
+        authenticate("ADMIN");
+
+        mockMvc.perform(get("/actuator/metrics")
+                        .header("Authorization", "Bearer " + TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.names").isArray());
+    }
+
+    private void authenticate(String role) {
+        Jwt jwt = Jwt.withTokenValue(TOKEN)
+                .header("alg", "none")
+                .claim("sub", "actuator-test")
+                .claim("realm_access", Map.of("roles", List.of(role)))
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(300))
+                .build();
+        when(jwtDecoder.decode(TOKEN)).thenReturn(jwt);
     }
 }
