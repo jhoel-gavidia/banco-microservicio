@@ -24,7 +24,10 @@ public record MoneyMovementRequest(
 
         @NotBlank(message = "reference is required")
         @Size(max = 100, message = "reference must be at most 100 characters")
-        String reference
+        String reference,
+
+        @Size(max = 100, message = "technicalReference must be at most 100 characters")
+        String technicalReference
 
 ) {
 }

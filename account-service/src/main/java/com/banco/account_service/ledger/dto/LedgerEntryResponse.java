@@ -13,6 +13,7 @@ public record LedgerEntryResponse(
         BigDecimal amount,
         BigDecimal balanceAfter,
         String reference,
+        String technicalReference,
         Instant createdAt
 ) {
 }

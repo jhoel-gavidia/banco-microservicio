@@ -102,7 +102,7 @@ class LedgerServiceImplTest {
         CorrelationContext.set("corr-ledger");
 
         LedgerEntryResponse response = ledgerService.deposit(
-                ACCOUNT_ID, new BigDecimal("25.00"), "EUR", REFERENCE, KEY, customer
+                ACCOUNT_ID, new BigDecimal("25.00"), "EUR", REFERENCE, null, KEY, customer
         );
 
         assertThat(response.amount()).isEqualByComparingTo("25.00");
@@ -117,10 +117,49 @@ class LedgerServiceImplTest {
         assertThat(movement.amount()).isEqualByComparingTo("25.00");
         assertThat(movement.balanceAfter()).isEqualByComparingTo("25.00");
         assertThat(movement.reference()).isEqualTo(REFERENCE);
+        assertThat(movement.technicalReference()).isEqualTo(REFERENCE);
         assertThat(movement.correlationId()).isEqualTo("corr-ledger");
+
+        ArgumentCaptor<LedgerEntry> savedEntry = ArgumentCaptor.forClass(LedgerEntry.class);
+        verify(ledgerEntryRepository).saveAndFlush(savedEntry.capture());
+        assertThat(savedEntry.getValue().getReference()).isEqualTo(REFERENCE);
+        assertThat(savedEntry.getValue().getUserReference()).isEqualTo(REFERENCE);
 
         verify(idempotencyService).complete(CUSTOMER_ID, ACCOUNT_ID, KEY, 201, "stored-response");
         verify(metrics).movement(LedgerEntryType.CREDIT);
+    }
+
+    @Test
+    void deposit_withTechnicalReference_keepsUserReferenceSeparate() {
+        Account account = activeAccount();
+        stubOwnerLookup(account);
+        String technicalReference = "TRF-" + UUID.randomUUID() + "-CREDIT";
+        when(idempotencyService.begin(any(UUID.class), eq(ACCOUNT_ID), eq(KEY), anyString()))
+                .thenReturn(Optional.empty());
+        when(ledgerEntryRepository.existsByAccountIdAndReferenceAndType(
+                ACCOUNT_ID, technicalReference, LedgerEntryType.CREDIT
+        )).thenReturn(false);
+        when(ledgerEntryRepository.saveAndFlush(any(LedgerEntry.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        when(objectMapper.writeValueAsString(any(LedgerEntryResponse.class)))
+                .thenReturn("stored-response");
+        stubMapper();
+
+        ledgerService.deposit(
+                ACCOUNT_ID, new BigDecimal("25.00"), "EUR", REFERENCE, technicalReference, KEY,
+                customer
+        );
+
+        ArgumentCaptor<LedgerEntry> savedEntry = ArgumentCaptor.forClass(LedgerEntry.class);
+        verify(ledgerEntryRepository).saveAndFlush(savedEntry.capture());
+        assertThat(savedEntry.getValue().getReference()).isEqualTo(technicalReference);
+        assertThat(savedEntry.getValue().getUserReference()).isEqualTo(REFERENCE);
+
+        ArgumentCaptor<DomainEvent> event = ArgumentCaptor.forClass(DomainEvent.class);
+        verify(outboxService).record(eq("ACCOUNT"), event.capture());
+        AccountMovementEvent movement = (AccountMovementEvent) event.getValue();
+        assertThat(movement.reference()).isEqualTo(REFERENCE);
+        assertThat(movement.technicalReference()).isEqualTo(technicalReference);
     }
 
     @Test
@@ -134,7 +173,7 @@ class LedgerServiceImplTest {
         when(objectMapper.readValue("stored-body", LedgerEntryResponse.class)).thenReturn(stored);
 
         LedgerEntryResponse response = ledgerService.withdraw(
-                ACCOUNT_ID, new BigDecimal("10.00"), "EUR", REFERENCE, KEY, customer
+                ACCOUNT_ID, new BigDecimal("10.00"), "EUR", REFERENCE, null, KEY, customer
         );
 
         assertThat(response).isEqualTo(stored);
@@ -159,7 +198,7 @@ class LedgerServiceImplTest {
         stubMapper();
 
         LedgerEntryResponse response = ledgerService.withdraw(
-                ACCOUNT_ID, new BigDecimal("20.00"), "EUR", REFERENCE, null, customer
+                ACCOUNT_ID, new BigDecimal("20.00"), "EUR", REFERENCE, null, null, customer
         );
 
         assertThat(response.type()).isEqualTo(LedgerEntryType.DEBIT);
@@ -180,7 +219,7 @@ class LedgerServiceImplTest {
         )).thenReturn(true);
 
         assertThatThrownBy(() -> ledgerService.deposit(
-                ACCOUNT_ID, new BigDecimal("5.00"), "EUR", REFERENCE, null, customer
+                ACCOUNT_ID, new BigDecimal("5.00"), "EUR", REFERENCE, null, null, customer
         ))
                 .isInstanceOf(DuplicateReferenceException.class)
                 .hasMessageContaining(REFERENCE);
@@ -200,7 +239,7 @@ class LedgerServiceImplTest {
                 .thenThrow(new DataIntegrityViolationException("uq_ledger"));
 
         assertThatThrownBy(() -> ledgerService.deposit(
-                ACCOUNT_ID, new BigDecimal("5.00"), "EUR", REFERENCE, null, customer
+                ACCOUNT_ID, new BigDecimal("5.00"), "EUR", REFERENCE, null, null, customer
         ))
                 .isInstanceOf(DuplicateReferenceException.class);
 
@@ -214,7 +253,7 @@ class LedgerServiceImplTest {
         stubOwnerLookup(account);
 
         assertThatThrownBy(() -> ledgerService.withdraw(
-                ACCOUNT_ID, new BigDecimal("10.01"), "EUR", REFERENCE, null, customer
+                ACCOUNT_ID, new BigDecimal("10.01"), "EUR", REFERENCE, null, null, customer
         ))
                 .isInstanceOf(InsufficientFundsException.class);
 
@@ -231,7 +270,7 @@ class LedgerServiceImplTest {
         stubOwnerLookup(account);
 
         assertThatThrownBy(() -> ledgerService.deposit(
-                ACCOUNT_ID, BigDecimal.ONE, "EUR", REFERENCE, null, customer
+                ACCOUNT_ID, BigDecimal.ONE, "EUR", REFERENCE, null, null, customer
         ))
                 .isInstanceOf(AccountNotActiveException.class);
 
@@ -245,7 +284,7 @@ class LedgerServiceImplTest {
         stubOwnerLookup(account);
 
         assertThatThrownBy(() -> ledgerService.deposit(
-                ACCOUNT_ID, BigDecimal.ONE, "USD", REFERENCE, null, customer
+                ACCOUNT_ID, BigDecimal.ONE, "USD", REFERENCE, null, null, customer
         ))
                 .isInstanceOf(CurrencyMismatchException.class)
                 .hasMessageContaining("EUR")
@@ -269,7 +308,7 @@ class LedgerServiceImplTest {
         stubMapper();
 
         ledgerService.deposit(
-                ACCOUNT_ID, BigDecimal.ONE, "EUR", REFERENCE, null,
+                ACCOUNT_ID, BigDecimal.ONE, "EUR", REFERENCE, null, null,
                 new CustomerContext(CUSTOMER_ID, true, false)
         );
 
@@ -283,7 +322,9 @@ class LedgerServiceImplTest {
         Account account = activeAccount();
         when(accountRepository.findByIdAndCustomerId(ACCOUNT_ID, CUSTOMER_ID))
                 .thenReturn(Optional.of(account));
-        LedgerEntry entry = LedgerEntry.credit(account, BigDecimal.ONE, BigDecimal.ONE, REFERENCE);
+        LedgerEntry entry = LedgerEntry.credit(
+                account, BigDecimal.ONE, BigDecimal.ONE, REFERENCE, REFERENCE
+        );
         when(ledgerEntryRepository.findByAccountIdOrderByEntrySeqDesc(ACCOUNT_ID))
                 .thenReturn(List.of(entry));
         when(ledgerEntryMapper.toResponse(entry)).thenReturn(response(
@@ -334,16 +375,20 @@ class LedgerServiceImplTest {
     private void stubMapper() {
         when(ledgerEntryMapper.toResponse(any(LedgerEntry.class))).thenAnswer(invocation -> {
             LedgerEntry entry = invocation.getArgument(0);
+            String userReference = entry.getUserReference() == null
+                    ? entry.getReference()
+                    : entry.getUserReference();
             return new LedgerEntryResponse(
                     UUID.randomUUID(), ACCOUNT_ID, entry.getType(), entry.getAmount(),
-                    entry.getBalanceAfter(), entry.getReference(), Instant.now()
+                    entry.getBalanceAfter(), userReference, entry.getReference(), Instant.now()
             );
         });
     }
 
     private LedgerEntryResponse response(LedgerEntryType type, BigDecimal amount) {
         return new LedgerEntryResponse(
-                UUID.randomUUID(), ACCOUNT_ID, type, amount, amount, REFERENCE, Instant.now()
+                UUID.randomUUID(), ACCOUNT_ID, type, amount, amount, REFERENCE, REFERENCE,
+                Instant.now()
         );
     }
 }

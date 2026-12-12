@@ -15,6 +15,7 @@ public record AccountMovementEvent(
         BigDecimal amount,
         BigDecimal balanceAfter,
         String reference,
+        String technicalReference,
         Instant occurredAt,
         String eventType,
         String correlationId
