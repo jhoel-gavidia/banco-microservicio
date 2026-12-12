@@ -4,7 +4,7 @@ import com.banco.transfer_service.client.AccountServiceClient;
 import com.banco.transfer_service.client.dto.AccountSummary;
 import com.banco.transfer_service.correlation.CorrelationContext;
 import com.banco.transfer_service.idempotency.IdempotencyService;
-import com.banco.transfer_service.idempotency.IdempotencyService.StoredResponse;
+import com.banco.transfer_service.idempotency.IdempotencyService.Replay;
 import com.banco.transfer_service.metrics.TransferMetrics;
 import com.banco.transfer_service.outbox.OutboxService;
 import com.banco.transfer_service.outbox.event.TransferInitiatedEvent;
@@ -18,23 +18,25 @@ import com.banco.transfer_service.transfer.exception.TransferValidationException
 import com.banco.transfer_service.transfer.mapper.TransferMapper;
 import com.banco.transfer_service.transfer.repository.TransferRepository;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.time.Instant;
 import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
-@Transactional(readOnly = true)
 public class TransferServiceImpl implements TransferService {
 
     private final TransferRepository repository;
@@ -44,9 +46,9 @@ public class TransferServiceImpl implements TransferService {
     private final OutboxService outboxService;
     private final ObjectMapper objectMapper;
     private final TransferMetrics metrics;
+    private final TransactionTemplate transactionTemplate;
 
     @Override
-    @Transactional
     public TransferResponse create(
             CreateTransferRequest request,
             CustomerContext customer,
@@ -62,6 +64,18 @@ public class TransferServiceImpl implements TransferService {
             throw TransferValidationException.sameAccount(request.sourceAccountId());
         }
 
+        String requestHash = hash(customer.customerId(), request, money);
+
+        // Replay rapido: si la clave ya termino, no se llama a account-service.
+        Optional<Replay> early = idempotencyService.findReplay(
+                customer.customerId(), idempotencyKey, requestHash
+        );
+        if (early.isPresent()) {
+            return replay(early.get(), customer.customerId(), idempotencyKey);
+        }
+
+        // Las llamadas remotas quedan fuera de toda transaccion de base de
+        // datos para no retener una conexion mientras account-service responde.
         AccountSummary source = accountServiceClient.getAccountSummary(
                 request.sourceAccountId()
         );
@@ -73,13 +87,58 @@ public class TransferServiceImpl implements TransferService {
         );
         validateAccount("Target", target.id(), target.currency(), target.status(), money);
 
-        String requestHash = hash(customer.customerId(), request, money);
+        // Transaccion corta: reservar la clave, insertar la transferencia y el
+        // evento de outbox, y enlazar la clave con la transferencia.
+        CreateOutcome outcome = transactionTemplate.execute(status ->
+                createInTransaction(customer, request, money, idempotencyKey, requestHash)
+        );
+        if (outcome == null) {
+            throw new IllegalStateException("Transfer creation transaction returned null");
+        }
 
-        Optional<StoredResponse> replay = idempotencyService.begin(
+        if (outcome.created()) {
+            metrics.created();
+        }
+        if (outcome.needsCompletion()) {
+            completeQuietly(customer.customerId(), idempotencyKey, outcome.response());
+        }
+
+        return outcome.response();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public TransferResponse getById(UUID id, CustomerContext customer) {
+        Transfer transfer = customer.admin()
+                ? repository.findById(id).orElseThrow(() -> new TransferNotFoundException(id))
+                : repository.findByIdAndCustomerId(id, customer.customerId())
+                        .orElseThrow(() -> new TransferNotFoundException(id));
+
+        return mapper.toResponse(transfer);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<TransferResponse> list(CustomerContext customer) {
+        List<Transfer> transfers = customer.admin()
+                ? repository.findAllByOrderByCreatedAtDesc()
+                : repository.findAllByCustomerIdOrderByCreatedAtDesc(customer.customerId());
+
+        return transfers.stream().map(mapper::toResponse).toList();
+    }
+
+    private CreateOutcome createInTransaction(
+            CustomerContext customer,
+            CreateTransferRequest request,
+            Money money,
+            String idempotencyKey,
+            String requestHash
+    ) {
+        Optional<Replay> existing = idempotencyService.reserve(
                 customer.customerId(), idempotencyKey, requestHash
         );
-        if (replay.isPresent()) {
-            return deserialize(replay.get().body());
+        if (existing.isPresent()) {
+            return outcomeForReplay(existing.get(), customer.customerId());
         }
 
         Transfer transfer = Transfer.initiate(
@@ -106,33 +165,53 @@ public class TransferServiceImpl implements TransferService {
                 saved.getCorrelationId()
         ));
 
-        TransferResponse response = mapper.toResponse(saved);
+        idempotencyService.attach(customer.customerId(), idempotencyKey, saved.getId());
 
-        idempotencyService.complete(
-                customer.customerId(), idempotencyKey, 201, serialize(response)
+        return new CreateOutcome(mapper.toResponse(saved), true, true);
+    }
+
+    private CreateOutcome outcomeForReplay(Replay replay, UUID customerId) {
+        if (replay.completed()) {
+            return new CreateOutcome(deserialize(replay.response().body()), false, false);
+        }
+
+        Transfer transfer = findTransfer(replay.transferId(), customerId);
+        return new CreateOutcome(mapper.toResponse(transfer), true, false);
+    }
+
+    private TransferResponse replay(Replay replay, UUID customerId, String key) {
+        if (replay.completed()) {
+            return deserialize(replay.response().body());
+        }
+
+        TransferResponse response = mapper.toResponse(
+                findTransfer(replay.transferId(), customerId)
         );
-
-        metrics.created();
+        completeQuietly(customerId, key, response);
         return response;
     }
 
-    @Override
-    public TransferResponse getById(UUID id, CustomerContext customer) {
-        Transfer transfer = customer.admin()
-                ? repository.findById(id).orElseThrow(() -> new TransferNotFoundException(id))
-                : repository.findByIdAndCustomerId(id, customer.customerId())
-                        .orElseThrow(() -> new TransferNotFoundException(id));
-
-        return mapper.toResponse(transfer);
+    private Transfer findTransfer(UUID transferId, UUID customerId) {
+        return repository.findByIdAndCustomerId(transferId, customerId)
+                .orElseThrow(() -> new IllegalStateException(
+                        "Idempotent transfer not found: " + transferId
+                ));
     }
 
-    @Override
-    public List<TransferResponse> list(CustomerContext customer) {
-        List<Transfer> transfers = customer.admin()
-                ? repository.findAllByOrderByCreatedAtDesc()
-                : repository.findAllByCustomerIdOrderByCreatedAtDesc(customer.customerId());
-
-        return transfers.stream().map(mapper::toResponse).toList();
+    private void completeQuietly(UUID customerId, String key, TransferResponse response) {
+        try {
+            idempotencyService.complete(customerId, key, 201, serialize(response));
+        } catch (RuntimeException ex) {
+            // La transferencia ya esta commiteada. Si el complete falla, el
+            // reintento con la misma clave reconstruye la respuesta desde
+            // transfer_id y vuelve a intentar guardarla.
+            log.warn(
+                    "Transfer {} was committed but its idempotency response could not be "
+                            + "stored; a retry with the same key will replay it",
+                    response.id(),
+                    ex
+            );
+        }
     }
 
     private void validateSourceOwnership(AccountSummary source, CustomerContext customer) {
@@ -190,5 +269,12 @@ public class TransferServiceImpl implements TransferService {
         } catch (JacksonException ex) {
             throw new IllegalStateException("Could not store idempotent response", ex);
         }
+    }
+
+    private record CreateOutcome(
+            TransferResponse response,
+            boolean needsCompletion,
+            boolean created
+    ) {
     }
 }

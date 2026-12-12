@@ -35,6 +35,9 @@ public class IdempotencyKey {
     @Column(name = "response_body")
     private String responseBody;
 
+    @Column(name = "transfer_id")
+    private UUID transferId;
+
     @org.hibernate.annotations.Generated(
             event = org.hibernate.generator.EventType.INSERT
     )
@@ -61,6 +64,10 @@ public class IdempotencyKey {
 
     public boolean matches(String requestHash) {
         return this.requestHash.equals(requestHash);
+    }
+
+    public void attach(UUID transferId) {
+        this.transferId = transferId;
     }
 
     public void complete(int responseStatus, String responseBody) {
