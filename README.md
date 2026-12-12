@@ -28,8 +28,8 @@ Endpoints:
 
 - `POST /api/v1/accounts` → 201 con header `Location`. Body: `number`, `currency`. El `customerId` se toma del token, no del body.
 - `GET /api/v1/accounts/{id}` → 200 o 404.
-- `POST /api/v1/accounts/{id}/deposits` → 201. Body: `amount`, `currency` (opcional), `reference`. Solo `admin` o el service account de `transfer-service` con `account_internal`.
-- `POST /api/v1/accounts/{id}/withdrawals` → 201. Body: `amount`, `currency` (opcional), `reference`.
+- `POST /api/v1/accounts/{id}/deposits` → 201. Body: `amount`, `currency` (opcional), `reference`, `technicalReference` (opcional, uso interno). Solo `admin` o el service account de `transfer-service` con `account_internal`.
+- `POST /api/v1/accounts/{id}/withdrawals` → 201. Body: `amount`, `currency` (opcional), `reference`, `technicalReference` (opcional, uso interno).
 - `GET /api/v1/accounts/{id}/movements` → 200 con el historial.
 - `GET /api/v1/internal/accounts/{id}` → 200 o 404. Solo para el service account con `account_internal`; expone `id`, `currency` y `status` sin filtrar por propietario.
 - `GET /actuator/health`, `GET /actuator/metrics`, `GET /actuator/prometheus`.
@@ -48,7 +48,7 @@ Solo las cuentas `ACTIVE` pueden mover saldo. Un depósito o retiro sobre `BLOCK
 - `GET /api/v1/transfers/{id}/receipts/{receiptId}/file` → 200 con el archivo verificado, o 404/502.
 - `GET /actuator/health`, `GET /actuator/metrics`, `GET /actuator/prometheus`.
 
-`reference` la elige el cliente y es obligatoria. Se guarda en el asiento y `UNIQUE (account_id, reference, type)` evita que el mismo movimiento se registre dos veces; repetirla devuelve 409. Retirar más de lo disponible devuelve 422.
+`reference` la elige el cliente, es obligatoria y es la referencia de usuario: la API la devuelve tal cual. Internamente el asiento guarda una referencia técnica en `ledger_entries.reference` y la del usuario en `user_reference`. Para llamadas normales ambas son iguales; `transfer-service` envía `technicalReference=TRF-{id}-DEBIT|CREDIT|REFUND` y la referencia original del usuario en `reference`. La restricción `UNIQUE (account_id, reference, type)` aplica a la referencia técnica, así que dos transferencias con la misma referencia de usuario no colisionan. Repetir la misma referencia técnica devuelve 409. Retirar más de lo disponible devuelve 422.
 
 Los POST aceptan además el header opcional `Idempotency-Key`. Repetiendo la misma clave con el mismo body se devuelve la respuesta guardada sin insertar otro asiento; con otro body da 409. Solo se guardan respuestas exitosas: si el movimiento falla, la transacción se revierte y la clave queda libre para reintentar.
 
@@ -159,7 +159,7 @@ Cada servicio publica en su propio tópico. `account-service` usa `account.movem
 
 ```json
 {"eventId":"...","eventType":"ACCOUNT_OPENED","accountId":"...","customerId":"...","number":"...","currency":"EUR","occurredAt":"...","correlationId":"..."}
-{"eventId":"...","eventType":"ACCOUNT_MOVEMENT_RECORDED","accountId":"...","customerId":"...","type":"CREDIT","amount":25.50,"balanceAfter":25.5000,"reference":"...","occurredAt":"...","correlationId":"..."}
+{"eventId":"...","eventType":"ACCOUNT_MOVEMENT_RECORDED","accountId":"...","customerId":"...","type":"CREDIT","amount":25.50,"balanceAfter":25.5000,"reference":"Alquiler","technicalReference":"TRF-...-CREDIT","occurredAt":"...","correlationId":"..."}
 ```
 
 `eventType` va en el payload y también en la columna `event_type` del outbox. Cada `eventId` es único y es la clave de deduplicación del consumidor: la entrega es `at-least-once`, así que un mismo evento puede llegar dos veces. Guarda los `eventId` procesados y descarta los repetidos antes de aplicar el efecto.

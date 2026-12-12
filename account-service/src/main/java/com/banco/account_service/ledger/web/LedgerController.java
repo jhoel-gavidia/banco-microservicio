@@ -37,7 +37,7 @@ public class LedgerController {
                 .status(HttpStatus.CREATED)
                 .body(ledgerService.deposit(
                         accountId, request.amount(), request.currency(), request.reference(),
-                        idempotencyKey, authenticatedCustomer.current()
+                        request.technicalReference(), idempotencyKey, authenticatedCustomer.current()
                 ));
     }
 
@@ -51,7 +51,7 @@ public class LedgerController {
                 .status(HttpStatus.CREATED)
                 .body(ledgerService.withdraw(
                         accountId, request.amount(), request.currency(), request.reference(),
-                        idempotencyKey, authenticatedCustomer.current()
+                        request.technicalReference(), idempotencyKey, authenticatedCustomer.current()
                 ));
     }
 

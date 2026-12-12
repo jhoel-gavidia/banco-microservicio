@@ -56,10 +56,14 @@ public class AccountServiceClientImpl implements AccountServiceClient {
             UUID accountId,
             BigDecimal amount,
             String currency,
-            String reference,
+            String userReference,
+            String technicalReference,
             String idempotencyKey
     ) {
-        return move("withdrawals", accountId, amount, currency, reference, idempotencyKey);
+        return move(
+                "withdrawals", accountId, amount, currency, userReference, technicalReference,
+                idempotencyKey
+        );
     }
 
     @Override
@@ -67,10 +71,14 @@ public class AccountServiceClientImpl implements AccountServiceClient {
             UUID accountId,
             BigDecimal amount,
             String currency,
-            String reference,
+            String userReference,
+            String technicalReference,
             String idempotencyKey
     ) {
-        return move("deposits", accountId, amount, currency, reference, idempotencyKey);
+        return move(
+                "deposits", accountId, amount, currency, userReference, technicalReference,
+                idempotencyKey
+        );
     }
 
     private AccountMovementInfo move(
@@ -78,13 +86,15 @@ public class AccountServiceClientImpl implements AccountServiceClient {
             UUID accountId,
             BigDecimal amount,
             String currency,
-            String reference,
+            String userReference,
+            String technicalReference,
             String idempotencyKey
     ) {
         Map<String, Object> body = Map.of(
                 "amount", amount,
                 "currency", currency,
-                "reference", reference
+                "reference", userReference,
+                "technicalReference", technicalReference
         );
 
         return resilience.call(() -> {

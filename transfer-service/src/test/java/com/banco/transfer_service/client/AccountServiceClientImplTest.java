@@ -77,6 +77,7 @@ class AccountServiceClientImplTest {
                 .andExpect(jsonPath("$.amount").value(25.00))
                 .andExpect(jsonPath("$.currency").value("EUR"))
                 .andExpect(jsonPath("$.reference").value("TRX-1"))
+                .andExpect(jsonPath("$.technicalReference").value("TRF-1-DEBIT"))
                 .andRespond(withSuccess(
                         "{\"id\":\"" + UUID.randomUUID() + "\",\"accountId\":\"" + ACCOUNT_ID
                                 + "\",\"type\":\"DEBIT\",\"amount\":\"25.00\","
@@ -85,7 +86,8 @@ class AccountServiceClientImplTest {
                 ));
 
         AccountMovementInfo movement = client.withdraw(
-                ACCOUNT_ID, new BigDecimal("25.00"), "EUR", "TRX-1", "transfer-1-debit"
+                ACCOUNT_ID, new BigDecimal("25.00"), "EUR", "TRX-1", "TRF-1-DEBIT",
+                "transfer-1-debit"
         );
 
         assertThat(movement.type()).isEqualTo("DEBIT");
@@ -99,6 +101,8 @@ class AccountServiceClientImplTest {
                 .andExpect(headerDoesNotExist("X-Customer-Id"))
                 .andExpect(header("Idempotency-Key", "transfer-1-credit"))
                 .andExpect(jsonPath("$.currency").value("EUR"))
+                .andExpect(jsonPath("$.reference").value("TRX-1"))
+                .andExpect(jsonPath("$.technicalReference").value("TRF-1-CREDIT"))
                 .andRespond(withSuccess(
                         "{\"id\":\"" + UUID.randomUUID() + "\",\"accountId\":\"" + ACCOUNT_ID
                                 + "\",\"type\":\"CREDIT\",\"amount\":\"25.00\","
@@ -107,7 +111,8 @@ class AccountServiceClientImplTest {
                 ));
 
         AccountMovementInfo movement = client.deposit(
-                ACCOUNT_ID, new BigDecimal("25.00"), "EUR", "TRX-1", "transfer-1-credit"
+                ACCOUNT_ID, new BigDecimal("25.00"), "EUR", "TRX-1", "TRF-1-CREDIT",
+                "transfer-1-credit"
         );
 
         assertThat(movement.type()).isEqualTo("CREDIT");

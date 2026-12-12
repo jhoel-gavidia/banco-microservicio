@@ -288,6 +288,7 @@ public class TransferOrchestrator {
                 data.amount().getAmount(),
                 data.amount().getCurrency(),
                 data.reference(),
+                technicalReference(data.id(), "DEBIT"),
                 idempotencyKey(data.id(), "debit")
         );
         applyDebited(data);
@@ -299,6 +300,7 @@ public class TransferOrchestrator {
                 data.amount().getAmount(),
                 data.amount().getCurrency(),
                 data.reference(),
+                technicalReference(data.id(), "CREDIT"),
                 idempotencyKey(data.id(), "credit")
         );
         applyCompleted(data);
@@ -309,7 +311,8 @@ public class TransferOrchestrator {
                 data.sourceAccountId(),
                 data.amount().getAmount(),
                 data.amount().getCurrency(),
-                refundReference(data.reference()),
+                data.reference(),
+                technicalReference(data.id(), "REFUND"),
                 idempotencyKey(data.id(), "refund")
         );
         applyCompensated(data.id());
@@ -410,9 +413,12 @@ public class TransferOrchestrator {
         return "transfer-" + transferId + "-" + operation;
     }
 
-    private static String refundReference(String reference) {
-        String refund = "REFUND-" + reference;
-        return refund.length() <= 100 ? refund : refund.substring(0, 100);
+    /**
+     * Referencia tecnica del asiento. No depende de la referencia del usuario,
+     * asi que dos transferencias con la misma referencia no colisionan.
+     */
+    private static String technicalReference(UUID transferId, String operation) {
+        return "TRF-" + transferId + "-" + operation;
     }
 
     private record TransferData(

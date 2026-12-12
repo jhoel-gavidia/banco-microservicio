@@ -48,6 +48,9 @@ public class LedgerEntry {
     @Column(name = "reference", nullable = false, length = 100)
     private String reference;
 
+    @Column(name = "user_reference", length = 100)
+    private String userReference;
+
     @org.hibernate.annotations.Generated(
             event = org.hibernate.generator.EventType.INSERT
     )
@@ -75,13 +78,15 @@ public class LedgerEntry {
             LedgerEntryType type,
             BigDecimal amount,
             BigDecimal balanceAfter,
-            String reference
+            String reference,
+            String userReference
     ) {
         this.account = Objects.requireNonNull(account, "Account is required");
         this.type = Objects.requireNonNull(type, "Type is required");
         this.amount = Objects.requireNonNull(amount, "Amount is required");
         this.balanceAfter = Objects.requireNonNull(balanceAfter, "Balance after is required");
         this.reference = Objects.requireNonNull(reference, "Reference is required");
+        this.userReference = userReference;
 
         if (amount.signum() <= 0) {
             throw new IllegalArgumentException("Amount must be greater than zero");
@@ -89,23 +94,32 @@ public class LedgerEntry {
         if (reference.isBlank() || reference.length() > 100) {
             throw new IllegalArgumentException("Invalid reference");
         }
+        if (userReference != null && (userReference.isBlank() || userReference.length() > 100)) {
+            throw new IllegalArgumentException("Invalid user reference");
+        }
     }
 
     public static LedgerEntry credit(
             Account account,
             BigDecimal amount,
             BigDecimal balanceAfter,
-            String reference
+            String reference,
+            String userReference
     ) {
-        return new LedgerEntry(account, LedgerEntryType.CREDIT, amount, balanceAfter, reference);
+        return new LedgerEntry(
+                account, LedgerEntryType.CREDIT, amount, balanceAfter, reference, userReference
+        );
     }
 
     public static LedgerEntry debit(
             Account account,
             BigDecimal amount,
             BigDecimal balanceAfter,
-            String reference
+            String reference,
+            String userReference
     ) {
-        return new LedgerEntry(account, LedgerEntryType.DEBIT, amount, balanceAfter, reference);
+        return new LedgerEntry(
+                account, LedgerEntryType.DEBIT, amount, balanceAfter, reference, userReference
+        );
     }
 }

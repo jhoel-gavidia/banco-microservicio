@@ -14,6 +14,7 @@ public interface LedgerService {
             BigDecimal amount,
             String currency,
             String reference,
+            String technicalReference,
             String idempotencyKey,
             CustomerContext customer
     );
@@ -23,6 +24,7 @@ public interface LedgerService {
             BigDecimal amount,
             String currency,
             String reference,
+            String technicalReference,
             String idempotencyKey,
             CustomerContext customer
     );

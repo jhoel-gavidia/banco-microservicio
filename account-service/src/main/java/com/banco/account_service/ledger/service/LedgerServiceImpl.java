@@ -54,11 +54,12 @@ public class LedgerServiceImpl implements LedgerService {
             BigDecimal amount,
             String currency,
             String reference,
+            String technicalReference,
             String idempotencyKey,
             CustomerContext customer
     ) {
         return recordMovement(
-                accountId, amount, currency, reference, LedgerEntryType.CREDIT,
+                accountId, amount, currency, reference, technicalReference, LedgerEntryType.CREDIT,
                 idempotencyKey, customer
         );
     }
@@ -70,11 +71,12 @@ public class LedgerServiceImpl implements LedgerService {
             BigDecimal amount,
             String currency,
             String reference,
+            String technicalReference,
             String idempotencyKey,
             CustomerContext customer
     ) {
         return recordMovement(
-                accountId, amount, currency, reference, LedgerEntryType.DEBIT,
+                accountId, amount, currency, reference, technicalReference, LedgerEntryType.DEBIT,
                 idempotencyKey, customer
         );
     }
@@ -84,10 +86,14 @@ public class LedgerServiceImpl implements LedgerService {
             BigDecimal amount,
             String currency,
             String reference,
+            String technicalReference,
             LedgerEntryType type,
             String idempotencyKey,
             CustomerContext customer
     ) {
+        String ledgerReference = technicalReference == null || technicalReference.isBlank()
+                ? reference
+                : technicalReference;
         Account account = customer.admin() || customer.internal()
                 ? accountRepository.findByIdForUpdate(accountId)
                         .orElseThrow(() -> new AccountNotFoundException(accountId))
@@ -107,6 +113,9 @@ public class LedgerServiceImpl implements LedgerService {
         boolean idempotent = idempotencyKey != null && !idempotencyKey.isBlank();
 
         if (idempotent) {
+            // El hash se calcula sobre la referencia de usuario, no sobre la
+            // tecnica: asi una clave guardada antes de introducir TRF-... sigue
+            // reproduciendose sin un falso 409 durante el despliegue.
             Optional<StoredResponse> replay = idempotencyService.begin(
                     account.getCustomerId(), accountId, idempotencyKey,
                 hash(accountId, type, amount, normalizedCurrency, reference)
@@ -116,8 +125,10 @@ public class LedgerServiceImpl implements LedgerService {
             }
         }
 
-        if (ledgerEntryRepository.existsByAccountIdAndReferenceAndType(accountId, reference, type)) {
-            throw new DuplicateReferenceException(accountId, reference, type);
+        if (ledgerEntryRepository.existsByAccountIdAndReferenceAndType(
+                accountId, ledgerReference, type
+        )) {
+            throw new DuplicateReferenceException(accountId, ledgerReference, type);
         }
 
         BigDecimal balanceAfter = type == LedgerEntryType.CREDIT
@@ -125,8 +136,8 @@ public class LedgerServiceImpl implements LedgerService {
                 : account.debit(amount);
 
         LedgerEntry entry = type == LedgerEntryType.CREDIT
-                ? LedgerEntry.credit(account, amount, balanceAfter, reference)
-                : LedgerEntry.debit(account, amount, balanceAfter, reference);
+                ? LedgerEntry.credit(account, amount, balanceAfter, ledgerReference, reference)
+                : LedgerEntry.debit(account, amount, balanceAfter, ledgerReference, reference);
 
         LedgerEntryResponse response;
         try {
@@ -139,6 +150,7 @@ public class LedgerServiceImpl implements LedgerService {
                     amount,
                     balanceAfter,
                     reference,
+                    ledgerReference,
                     saved.getCreatedAt(),
                     "ACCOUNT_MOVEMENT_RECORDED",
                     CorrelationContext.getOrGenerate()
@@ -146,7 +158,7 @@ public class LedgerServiceImpl implements LedgerService {
             metrics.movement(type);
             response = ledgerEntryMapper.toResponse(saved);
         } catch (DataIntegrityViolationException ex) {
-            throw new DuplicateReferenceException(accountId, reference, type);
+            throw new DuplicateReferenceException(accountId, ledgerReference, type);
         }
 
         if (idempotent) {
