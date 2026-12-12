@@ -127,15 +127,17 @@ Punto de entrada único en http://localhost:8084. Es un módulo independiente co
 
 El gateway valida el Bearer token contra el mismo realm antes de rutear, con el mismo mapeo de `realm_access.roles` a `ROLE_*` y de `scope` a `SCOPE_*`. Los servicios siguen validando por su cuenta: si alguien los llama directamente, no baja el nivel de seguridad. No se creó un cliente nuevo en Keycloak; sirven los tokens de `account-service` y `transfer-service` descritos arriba.
 
-Las reglas de acceso son: lectura de cuentas con `account_read` o `admin`; depósitos solo con `admin`; el resto de escrituras de cuentas con `account_write` o `admin`; y transferencias con scope y rol a la vez (`transfer.read` con `transfer_read`, `transfer.write` con `transfer_write`). `account_internal` no se acepta por el gateway: es un rol exclusivo del service account que llama directamente entre servicios. Los 401 y 403 salen en `application/problem+json` con `correlationId`, usando los mismos `type` de los servicios.
+Las reglas de acceso son deny-by-default: cada ruta permitida se declara explícitamente y cualquier otra, incluida una ruta no mapeada, se rechaza. Lectura de cuentas con `account_read` o `admin`; depósitos solo con `admin`; el resto de escrituras de cuentas con `account_write` o `admin`; y transferencias con scope y rol a la vez (`transfer.read` con `transfer_read`, `transfer.write` con `transfer_write`). `account_internal` no se acepta por el gateway: es un rol exclusivo del service account que llama directamente entre servicios. Los 401 y 403 salen en `application/problem+json` con `correlationId`, usando los mismos `type` de los servicios. Una ruta desconocida con token válido responde 403 y nunca llega a un upstream.
 
-No hay reintentos automáticos en los POST: un 500 del servicio destino se devuelve tal cual al cliente. El retry de la saga `transfer-service` → `account-service` sigue viviendo en `transfer-service`, con sus claves de idempotencia; el gateway no duplica esa lógica.
+No hay reintentos automáticos en los POST: un 500 del servicio destino se devuelve tal cual al cliente. El retry de la saga `transfer-service` → `account-service` sigue viviendo en `transfer-service`, con sus claves de idempotencia; el gateway no duplica esa lógica. Cada upstream tiene su propio timeout de conexión y lectura (`gateway.upstream.routes.*`); un timeout de lectura responde 504 `gateway-timeout` y una conexión rechazada responde 502 `bad-gateway`.
 
-Si el cliente envía `X-Correlation-Id`, se respeta y se propaga; si no, se genera uno. Se guarda en el MDC, se devuelve en la respuesta, se añade a los `ProblemDetail` y viaja al servicio destino en la misma cabecera, incluso cuando el error ocurre durante el ruteo. Además de los tipos de autenticación y autorización, el gateway usa `https://banco.local/problems/invalid-argument`, `not-found`, `upstream-error` e `internal-error`.
+Si el cliente envía `X-Correlation-Id`, se respeta y se propaga; si no, se genera uno. Se guarda en el MDC, se devuelve en la respuesta, se añade a los `ProblemDetail` y viaja al servicio destino en la misma cabecera, incluso cuando el error ocurre durante el ruteo. Además de los tipos de autenticación y autorización, el gateway usa `https://banco.local/problems/invalid-argument`, `not-found`, `too-many-requests`, `bad-gateway`, `gateway-timeout`, `upstream-error` e `internal-error`.
 
-`/actuator/health`, `/actuator/health/**` y `/actuator/info` son públicos. `/actuator/metrics` y `/actuator/prometheus` piden token. Al ser WebMVC no existe `/actuator/gateway`; para ver los mappings disponibles usa `/actuator/mappings`.
+El gateway aplica un rate limit por instancia antes de rutear: la clave es el sujeto del JWT (o la IP remota si no hay sujeto) y responde 429 `too-many-requests` con `Retry-After` y `X-RateLimit-Remaining`. No confía en `X-Forwarded-For`, que un cliente puede falsificar.
 
-Configuración por entorno: `KEYCLOAK_ISSUER_URI`, `ACCOUNT_SERVICE_URL` y `TRANSFER_SERVICE_URL`.
+`/actuator/health`, `/actuator/health/liveness` y `/actuator/health/readiness` son públicos; `/actuator/info` ya no se expone. `/actuator/metrics` y `/actuator/prometheus` exigen `admin`, y el resto de `/actuator/**` queda denegado. Al ser WebMVC no existe `/actuator/gateway`; para ver los mappings disponibles usa `/actuator/mappings` con un token `admin`.
+
+Configuración por entorno: `KEYCLOAK_ISSUER_URI`, `ACCOUNT_SERVICE_URL`, `TRANSFER_SERVICE_URL`, `GATEWAY_RATE_LIMIT_ENABLED`, `GATEWAY_RATE_LIMIT_CAPACITY`, `GATEWAY_RATE_LIMIT_PERIOD`, `GATEWAY_RATE_LIMIT_MAX_ENTRIES`, `GATEWAY_UPSTREAM_CONNECT_TIMEOUT`, `GATEWAY_UPSTREAM_READ_TIMEOUT`, `GATEWAY_ACCOUNT_CONNECT_TIMEOUT`, `GATEWAY_ACCOUNT_READ_TIMEOUT`, `GATEWAY_TRANSFER_CONNECT_TIMEOUT` y `GATEWAY_TRANSFER_READ_TIMEOUT`.
 
 ## Transferencias
 
@@ -317,7 +319,7 @@ Variables de servicio dentro de contenedor (ya definidas en `compose.yaml`): `DB
 
 - Públicas sin token: `/actuator/health`, `/actuator/health/liveness`, `/actuator/health/readiness`.
 - `/actuator/health` no expone detalles sensibles sin autorización (`show-details: when-authorized`).
-- `/actuator/metrics` y `/actuator/prometheus` requieren autenticación.
+- `/actuator/metrics` y `/actuator/prometheus` requieren rol `admin`; `/actuator/info` y el resto de `/actuator/**` están denegados.
 - Las imágenes corren como usuario no root y no incluyen secretos.
 - En dev todos los puertos se publican solo en `127.0.0.1`. En prod-like solo se publican el gateway y Keycloak en loopback; PostgreSQL, Kafka, Floci y los servicios internos quedan aislados en la red de Compose.
 
@@ -349,7 +351,7 @@ Workflow: `.github/workflows/ci-images.yml`. Se ejecuta en `push` y `pull_reques
 .\mvnw.cmd clean verify
 ```
 
-En `api-gateway/` basta `.\mvnw.cmd test` (o `verify`): 15 tests sin Docker. El ruteo se comprueba contra un `HttpServer` embebido, así que no hace falta arrancar los servicios ni Keycloak.
+En `api-gateway/` basta `.\mvnw.cmd test` (o `verify`): 43 tests sin Docker. El ruteo, los timeouts por upstream, el rate limit y el filtrado de cabeceras se comprueban contra un `HttpServer` embebido, así que no hace falta arrancar los servicios ni Keycloak.
 
 `mvn test` solo llega a la fase `test`, así que Surefire corre `*Test`/`*Tests` y Failsafe no se ejecuta. `mvn verify` agrega `integration-test`/`verify` y corre los `*IT`. Por eso el CI usa `verify`: un fallo de concurrencia, idempotencia o comprobantes ahora rompe el pipeline. En `account-service`, `AccountServiceApplicationTests` también usa Testcontainers, así que incluso `mvn test` necesita Docker; en `transfer-service`, `mvn clean test` no depende de Docker/Floci.
 

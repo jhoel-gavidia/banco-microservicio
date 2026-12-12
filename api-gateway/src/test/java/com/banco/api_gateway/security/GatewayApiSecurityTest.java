@@ -109,16 +109,26 @@ class GatewayApiSecurityTest {
     }
 
     @Test
-    void unmappedRouteWithValidToken_returnsNotFoundProblem() throws Exception {
+    void unmappedRouteWithValidToken_isDeniedByDefault() throws Exception {
         authenticate(null, List.of("ACCOUNT_READ"));
 
         mockMvc.perform(get("/api/v1/unknown")
                         .header("Authorization", "Bearer " + TOKEN)
                         .header("X-Correlation-Id", CORRELATION))
-                .andExpect(status().isNotFound())
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
                 .andExpect(jsonPath("$.type")
-                        .value("https://banco.local/problems/not-found"))
+                        .value("https://banco.local/problems/forbidden"))
                 .andExpect(jsonPath("$.correlationId").value(CORRELATION));
+    }
+
+    @Test
+    void unmappedRouteWithoutToken_returnsUnauthorizedProblem() throws Exception {
+        mockMvc.perform(get("/api/v1/unknown")
+                        .header("X-Correlation-Id", CORRELATION))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.type")
+                        .value("https://banco.local/problems/unauthorized"));
     }
 
 

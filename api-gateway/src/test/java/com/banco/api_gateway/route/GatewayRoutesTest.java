@@ -63,6 +63,12 @@ class GatewayRoutesTest {
         registry.add("spring.cloud.gateway.server.webmvc.routes[1].uri", () -> baseUrl);
         registry.add("spring.cloud.gateway.server.webmvc.routes[1].predicates[0]",
                 () -> "Path=/api/v1/transfers,/api/v1/transfers/**");
+        registry.add("gateway.upstream.connect-timeout", () -> "1s");
+        registry.add("gateway.upstream.read-timeout", () -> "10s");
+        registry.add("gateway.upstream.routes.account-service.read-timeout", () -> "200ms");
+        registry.add("gateway.upstream.routes.transfer-service.read-timeout", () -> "2s");
+        registry.add("gateway.rate-limit.capacity", () -> "3");
+        registry.add("gateway.rate-limit.period", () -> "1m");
     }
 
     @Autowired
@@ -71,13 +77,16 @@ class GatewayRoutesTest {
     @MockitoBean
     private JwtDecoder jwtDecoder;
 
+    private String subject;
+
     @BeforeEach
     void stubJwt() {
+        subject = "route-" + UUID.randomUUID();
         Jwt jwt = Jwt.withTokenValue(TOKEN)
                 .header("alg", "none")
-                .claim("sub", "route-test")
-                .claim("scope", "transfer.write")
-                .claim("realm_access", Map.of("roles", List.of("ACCOUNT_READ", "TRANSFER_WRITE")))
+                .claim("sub", subject)
+                .claim("scope", "transfer.read transfer.write")
+                .claim("realm_access", Map.of("roles", List.of("ACCOUNT_READ", "TRANSFER_READ", "TRANSFER_WRITE")))
                 .issuedAt(Instant.now())
                 .expiresAt(Instant.now().plusSeconds(300))
                 .build();
@@ -127,6 +136,92 @@ class GatewayRoutesTest {
         assertThat(TRANSFER_POSTS.get() - before).isEqualTo(1);
     }
 
+    @Test
+    void spoofedCustomerIdIsRemovedBeforeProxying() {
+        HttpHeaders headers = bearerHeaders();
+        headers.set("X-Customer-Id", "forged-customer");
+
+        ResponseEntity<String> response = restTemplate.exchange(
+                "/api/v1/accounts/{accountId}",
+                HttpMethod.GET,
+                new HttpEntity<>(headers),
+                String.class,
+                UUID.randomUUID()
+        );
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(REQUESTS).anySatisfy(request -> {
+            assertThat(request.path()).startsWith("/api/v1/accounts/");
+            assertThat(request.customerId()).isNull();
+        });
+    }
+
+    @Test
+    void unmappedRouteIsDeniedWithoutCallingUpstream() {
+        ResponseEntity<String> response = restTemplate.exchange(
+                "/api/v1/unknown",
+                HttpMethod.GET,
+                new HttpEntity<>(bearerHeaders()),
+                String.class
+        );
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(REQUESTS).isEmpty();
+    }
+
+    @Test
+    void accountRouteUsesItsOwnShortTimeout() {
+        ResponseEntity<String> response = restTemplate.exchange(
+                "/api/v1/accounts/slow-" + UUID.randomUUID(),
+                HttpMethod.GET,
+                new HttpEntity<>(bearerHeaders()),
+                String.class
+        );
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT);
+        assertThat(response.getBody())
+                .contains("https://banco.local/problems/gateway-timeout");
+    }
+
+    @Test
+    void transferRouteUsesItsLongerTimeout() {
+        ResponseEntity<String> response = restTemplate.exchange(
+                "/api/v1/transfers/slow",
+                HttpMethod.GET,
+                new HttpEntity<>(bearerHeaders()),
+                String.class
+        );
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    void rateLimitRejectsRequestsAfterCapacity() {
+        for (int i = 0; i < 3; i++) {
+            ResponseEntity<String> allowed = restTemplate.exchange(
+                    "/api/v1/accounts/{accountId}",
+                    HttpMethod.GET,
+                    new HttpEntity<>(bearerHeaders()),
+                    String.class,
+                    UUID.randomUUID()
+            );
+            assertThat(allowed.getStatusCode()).isNotEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        }
+
+        ResponseEntity<String> limited = restTemplate.exchange(
+                "/api/v1/accounts/{accountId}",
+                HttpMethod.GET,
+                new HttpEntity<>(bearerHeaders()),
+                String.class,
+                UUID.randomUUID()
+        );
+
+        assertThat(limited.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(limited.getHeaders().getFirst("Retry-After")).isNotBlank();
+        assertThat(limited.getBody())
+                .contains("https://banco.local/problems/too-many-requests");
+    }
+
     @AfterAll
     static void stopUpstream() {
         UPSTREAM.stop(0);
@@ -136,7 +231,18 @@ class GatewayRoutesTest {
         String method = exchange.getRequestMethod();
         String path = exchange.getRequestURI().getPath();
         String correlationId = exchange.getRequestHeaders().getFirst("X-Correlation-Id");
-        REQUESTS.add(new RecordedRequest(method, path, correlationId));
+        String customerId = exchange.getRequestHeaders().getFirst("X-Customer-Id");
+        REQUESTS.add(new RecordedRequest(method, path, correlationId, customerId));
+
+        if (path.contains("/slow")) {
+            try {
+                Thread.sleep(600);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                exchange.close();
+                return;
+            }
+        }
 
         int status = "POST".equals(method) && path.equals("/api/v1/transfers")
                 ? 500
@@ -158,6 +264,6 @@ class GatewayRoutesTest {
         return headers;
     }
 
-    private record RecordedRequest(String method, String path, String correlationId) {
+    private record RecordedRequest(String method, String path, String correlationId, String customerId) {
     }
 }
