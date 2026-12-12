@@ -19,12 +19,14 @@ class OutboxHealthIndicatorTest {
     @Test
     void health_withoutPendingEvents_returnsUp() {
         when(repository.countPending()).thenReturn(0L);
+        when(repository.countDeadLettered()).thenReturn(2L);
         when(repository.findOldestPendingCreatedAt()).thenReturn(null);
 
         Health health = indicator.health();
 
         assertThat(health.getStatus().getCode()).isEqualTo("UP");
         assertThat(health.getDetails()).containsEntry("pending", 0L);
+        assertThat(health.getDetails()).containsEntry("deadLettered", 2L);
     }
 
     @Test

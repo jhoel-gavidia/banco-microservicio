@@ -25,10 +25,12 @@ public class OutboxHealthIndicator implements HealthIndicator {
     @Override
     public Health health() {
         long pending = repository.countPending();
+        long deadLettered = repository.countDeadLettered();
         Instant oldest = repository.findOldestPendingCreatedAt();
         if (oldest == null) {
             return Health.up()
                     .withDetail("pending", pending)
+                    .withDetail("deadLettered", deadLettered)
                     .build();
         }
 
@@ -38,6 +40,7 @@ public class OutboxHealthIndicator implements HealthIndicator {
                 : Health.up();
         return builder
                 .withDetail("pending", pending)
+                .withDetail("deadLettered", deadLettered)
                 .withDetail("oldestPendingAgeSeconds", Math.max(0, age.getSeconds()))
                 .withDetail("staleThresholdSeconds", staleThreshold.getSeconds())
                 .build();
