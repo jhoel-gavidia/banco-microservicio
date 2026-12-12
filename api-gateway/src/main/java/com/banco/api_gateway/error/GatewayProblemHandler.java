@@ -12,8 +12,12 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.ErrorResponse;
+import org.springframework.web.client.ResourceAccessException;
 
+import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.http.HttpTimeoutException;
+import java.util.concurrent.TimeoutException;
 
 @RestController
 @RestControllerAdvice
@@ -28,6 +32,15 @@ public class GatewayProblemHandler implements ErrorController {
         return ResponseEntity.status(status).body(problem);
     }
 
+    @ExceptionHandler(ResourceAccessException.class)
+    public ResponseEntity<ProblemDetail> handleUpstreamFailure(
+            ResourceAccessException exception,
+            HttpServletRequest request
+    ) {
+        int status = isTimeout(exception) ? 504 : 502;
+        return problemResponse(status, request);
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ProblemDetail> handleException(
             Exception exception,
@@ -36,6 +49,10 @@ public class GatewayProblemHandler implements ErrorController {
         int status = exception instanceof ErrorResponse errorResponse
                 ? errorResponse.getStatusCode().value()
                 : 500;
+        return problemResponse(status, request);
+    }
+
+    private ResponseEntity<ProblemDetail> problemResponse(int status, HttpServletRequest request) {
         ProblemDetail problem = problemFor(status);
         problem.setInstance(URI.create(request.getRequestURI()));
         problem.setProperty("correlationId", correlationFrom(request));
@@ -46,9 +63,24 @@ public class GatewayProblemHandler implements ErrorController {
         return switch (status) {
             case 400 -> SecurityProblems.badRequest("The gateway could not process this request");
             case 404 -> SecurityProblems.notFound("Resource not found");
-            case 502, 503, 504 -> SecurityProblems.upstreamError("Upstream service is unavailable");
+            case 502 -> SecurityProblems.badGateway("Upstream service could not be reached");
+            case 503 -> SecurityProblems.upstreamError("Upstream service is unavailable");
+            case 504 -> SecurityProblems.gatewayTimeout("Upstream service did not respond in time");
             default -> SecurityProblems.internalError("The gateway could not complete this request");
         };
+    }
+
+    private boolean isTimeout(Throwable throwable) {
+        Throwable current = throwable;
+        while (current != null) {
+            if (current instanceof SocketTimeoutException
+                    || current instanceof HttpTimeoutException
+                    || current instanceof TimeoutException) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     private int statusFrom(HttpServletRequest request) {
