@@ -5,6 +5,8 @@ import com.banco.transfer_service.client.AccountServiceException;
 import com.banco.transfer_service.client.dto.AccountSummary;
 import com.banco.transfer_service.correlation.CorrelationContext;
 import com.banco.transfer_service.idempotency.IdempotencyService;
+import com.banco.transfer_service.idempotency.IdempotencyService.Replay;
+import com.banco.transfer_service.idempotency.exception.IdempotencyKeyReusedException;
 import com.banco.transfer_service.metrics.TransferMetrics;
 import com.banco.transfer_service.outbox.DomainEvent;
 import com.banco.transfer_service.outbox.OutboxService;
@@ -20,14 +22,19 @@ import com.banco.transfer_service.transfer.exception.TransferValidationException
 import com.banco.transfer_service.transfer.mapper.TransferMapper;
 import com.banco.transfer_service.transfer.repository.TransferRepository;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.AbstractPlatformTransactionManager;
+import org.springframework.transaction.support.DefaultTransactionStatus;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
@@ -35,14 +42,18 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -76,10 +87,43 @@ class TransferServiceImplTest {
     @Mock
     private TransferMetrics metrics;
 
-    @InjectMocks
     private TransferServiceImpl transferService;
 
     private final CustomerContext customer = new CustomerContext(CUSTOMER_ID, false);
+
+    @BeforeEach
+    void setUp() {
+        TransactionTemplate transactionTemplate = new TransactionTemplate();
+        transactionTemplate.setTransactionManager(new AbstractPlatformTransactionManager() {
+            @Override
+            protected Object doGetTransaction() {
+                return new Object();
+            }
+
+            @Override
+            protected void doBegin(Object transaction, TransactionDefinition definition) {
+            }
+
+            @Override
+            protected void doCommit(DefaultTransactionStatus status) {
+            }
+
+            @Override
+            protected void doRollback(DefaultTransactionStatus status) {
+            }
+        });
+
+        transferService = new TransferServiceImpl(
+                repository,
+                mapper,
+                idempotencyService,
+                accountServiceClient,
+                outboxService,
+                objectMapper,
+                metrics,
+                transactionTemplate
+        );
+    }
 
     @AfterEach
     void tearDown() {
@@ -90,7 +134,9 @@ class TransferServiceImplTest {
     void create_persistsTransferRecordsOutboxAndCompletesIdempotency() throws Exception {
         CorrelationContext.set("corr-create");
         stubClient();
-        when(idempotencyService.begin(eq(CUSTOMER_ID), eq(KEY), anyString()))
+        when(idempotencyService.findReplay(eq(CUSTOMER_ID), eq(KEY), anyString()))
+                .thenReturn(Optional.empty());
+        when(idempotencyService.reserve(eq(CUSTOMER_ID), eq(KEY), anyString()))
                 .thenReturn(Optional.empty());
         when(repository.saveAndFlush(any(Transfer.class))).thenAnswer(invocation -> {
             Transfer transfer = invocation.getArgument(0);
@@ -117,16 +163,62 @@ class TransferServiceImplTest {
         assertThat(initiated.eventType()).isEqualTo("TransferInitiated");
         assertThat(initiated.correlationId()).isEqualTo("corr-create");
 
+        verify(idempotencyService).attach(CUSTOMER_ID, KEY, TRANSFER_ID);
         verify(idempotencyService).complete(CUSTOMER_ID, KEY, 201, "stored-body");
         verify(metrics).created();
     }
 
     @Test
     void create_whenKeyWasCompleted_replaysStoredResponse() throws Exception {
+        TransferResponse stored = response(TRANSFER_ID);
+        when(idempotencyService.findReplay(eq(CUSTOMER_ID), eq(KEY), anyString()))
+                .thenReturn(Optional.of(new Replay(
+                        new IdempotencyService.StoredResponse(201, "stored-body"), null
+                )));
+        when(objectMapper.readValue("stored-body", TransferResponse.class)).thenReturn(stored);
+
+        TransferResponse result = transferService.create(request(), customer, KEY);
+
+        assertThat(result).isEqualTo(stored);
+        verifyNoInteractions(accountServiceClient);
+        verify(repository, never()).saveAndFlush(any(Transfer.class));
+        verify(outboxService, never()).record(any(DomainEvent.class));
+        verify(idempotencyService, never()).reserve(any(UUID.class), anyString(), anyString());
+        verify(idempotencyService, never())
+                .complete(any(UUID.class), anyString(), anyInt(), anyString());
+        verify(metrics, never()).created();
+    }
+
+    @Test
+    void create_whenInProgressButTransferWasCommitted_recoversWithoutRemoteCalls() throws Exception {
+        when(idempotencyService.findReplay(eq(CUSTOMER_ID), eq(KEY), anyString()))
+                .thenReturn(Optional.of(new Replay(null, TRANSFER_ID)));
+        Transfer transfer = transfer();
+        TransferResponse stored = response(TRANSFER_ID);
+        when(repository.findByIdAndCustomerId(TRANSFER_ID, CUSTOMER_ID))
+                .thenReturn(Optional.of(transfer));
+        when(mapper.toResponse(transfer)).thenReturn(stored);
+        when(objectMapper.writeValueAsString(stored)).thenReturn("recovered-body");
+
+        TransferResponse result = transferService.create(request(), customer, KEY);
+
+        assertThat(result).isEqualTo(stored);
+        verifyNoInteractions(accountServiceClient);
+        verify(idempotencyService, never()).reserve(any(UUID.class), anyString(), anyString());
+        verify(idempotencyService).complete(CUSTOMER_ID, KEY, 201, "recovered-body");
+        verify(metrics, never()).created();
+    }
+
+    @Test
+    void create_whenReserveFindsCompletedReplay_returnsStoredWithoutDuplicate() throws Exception {
         stubClient();
         TransferResponse stored = response(TRANSFER_ID);
-        when(idempotencyService.begin(eq(CUSTOMER_ID), eq(KEY), anyString()))
-                .thenReturn(Optional.of(new IdempotencyService.StoredResponse(201, "stored-body")));
+        when(idempotencyService.findReplay(eq(CUSTOMER_ID), eq(KEY), anyString()))
+                .thenReturn(Optional.empty());
+        when(idempotencyService.reserve(eq(CUSTOMER_ID), eq(KEY), anyString()))
+                .thenReturn(Optional.of(new Replay(
+                        new IdempotencyService.StoredResponse(201, "stored-body"), null
+                )));
         when(objectMapper.readValue("stored-body", TransferResponse.class)).thenReturn(stored);
 
         TransferResponse result = transferService.create(request(), customer, KEY);
@@ -135,8 +227,104 @@ class TransferServiceImplTest {
         verify(repository, never()).saveAndFlush(any(Transfer.class));
         verify(outboxService, never()).record(any(DomainEvent.class));
         verify(idempotencyService, never())
-                .complete(any(UUID.class), anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString());
+                .attach(any(UUID.class), anyString(), any(UUID.class));
+        verify(idempotencyService, never())
+                .complete(any(UUID.class), anyString(), anyInt(), anyString());
         verify(metrics, never()).created();
+    }
+
+    @Test
+    void create_whenReserveFindsCommittedTransferInRace_recoversAndCompletes() throws Exception {
+        stubClient();
+        Transfer transfer = transfer();
+        TransferResponse stored = response(TRANSFER_ID);
+        when(idempotencyService.findReplay(eq(CUSTOMER_ID), eq(KEY), anyString()))
+                .thenReturn(Optional.empty());
+        when(idempotencyService.reserve(eq(CUSTOMER_ID), eq(KEY), anyString()))
+                .thenReturn(Optional.of(new Replay(null, TRANSFER_ID)));
+        when(repository.findByIdAndCustomerId(TRANSFER_ID, CUSTOMER_ID))
+                .thenReturn(Optional.of(transfer));
+        when(mapper.toResponse(transfer)).thenReturn(stored);
+        when(objectMapper.writeValueAsString(stored)).thenReturn("recovered-body");
+
+        TransferResponse result = transferService.create(request(), customer, KEY);
+
+        assertThat(result).isEqualTo(stored);
+        verify(repository, never()).saveAndFlush(any(Transfer.class));
+        verify(idempotencyService).complete(CUSTOMER_ID, KEY, 201, "recovered-body");
+        verify(metrics, never()).created();
+    }
+
+    @Test
+    void create_callsAccountServiceOutsideTransactionAndReservesInside() {
+        AtomicBoolean remoteInTransaction = new AtomicBoolean(true);
+        AtomicBoolean reserveInTransaction = new AtomicBoolean(false);
+
+        when(accountServiceClient.getAccountSummary(any(UUID.class))).thenAnswer(invocation -> {
+            remoteInTransaction.set(TransactionSynchronizationManager.isActualTransactionActive());
+            UUID accountId = invocation.getArgument(0);
+            return accountId.equals(SOURCE)
+                    ? new AccountSummary(SOURCE, CUSTOMER_ID, "EUR", "ACTIVE")
+                    : new AccountSummary(TARGET, OTHER_CUSTOMER_ID, "EUR", "ACTIVE");
+        });
+        when(idempotencyService.reserve(eq(CUSTOMER_ID), eq(KEY), anyString()))
+                .thenAnswer(invocation -> {
+                    reserveInTransaction.set(
+                            TransactionSynchronizationManager.isActualTransactionActive()
+                    );
+                    return Optional.empty();
+                });
+        when(repository.saveAndFlush(any(Transfer.class))).thenAnswer(invocation -> {
+            Transfer transfer = invocation.getArgument(0);
+            ReflectionTestUtils.setField(transfer, "id", TRANSFER_ID);
+            return transfer;
+        });
+        when(mapper.toResponse(any(Transfer.class))).thenReturn(response(TRANSFER_ID));
+        when(objectMapper.writeValueAsString(any())).thenReturn("stored-body");
+
+        transferService.create(request(), customer, KEY);
+
+        assertThat(remoteInTransaction).isFalse();
+        assertThat(reserveInTransaction).isTrue();
+    }
+
+    @Test
+    void create_whenCompleteFails_stillReturnsCommittedTransfer() throws Exception {
+        stubClient();
+        when(idempotencyService.findReplay(eq(CUSTOMER_ID), eq(KEY), anyString()))
+                .thenReturn(Optional.empty());
+        when(idempotencyService.reserve(eq(CUSTOMER_ID), eq(KEY), anyString()))
+                .thenReturn(Optional.empty());
+        when(repository.saveAndFlush(any(Transfer.class))).thenAnswer(invocation -> {
+            Transfer transfer = invocation.getArgument(0);
+            ReflectionTestUtils.setField(transfer, "id", TRANSFER_ID);
+            return transfer;
+        });
+        TransferResponse response = response(TRANSFER_ID);
+        when(mapper.toResponse(any(Transfer.class))).thenReturn(response);
+        when(objectMapper.writeValueAsString(response)).thenReturn("stored-body");
+        doThrow(new IllegalStateException("database unavailable"))
+                .when(idempotencyService).complete(CUSTOMER_ID, KEY, 201, "stored-body");
+
+        TransferResponse result = transferService.create(request(), customer, KEY);
+
+        assertThat(result).isEqualTo(response);
+        verify(repository).saveAndFlush(any(Transfer.class));
+        verify(metrics).created();
+    }
+
+    @Test
+    void create_whenIdempotencyKeyWasReused_failsBeforeRemoteCalls() {
+        when(idempotencyService.findReplay(eq(CUSTOMER_ID), eq(KEY), anyString()))
+                .thenThrow(new IdempotencyKeyReusedException(KEY));
+
+        assertThatThrownBy(() -> transferService.create(request(), customer, KEY))
+                .isInstanceOf(IdempotencyKeyReusedException.class)
+                .hasMessageContaining("different request");
+
+        verifyNoInteractions(accountServiceClient);
+        verify(idempotencyService, never()).reserve(any(UUID.class), anyString(), anyString());
+        verify(repository, never()).saveAndFlush(any(Transfer.class));
     }
 
     @Test
@@ -145,12 +333,15 @@ class TransferServiceImplTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Idempotency-Key header is required");
 
-        verify(accountServiceClient, never()).getAccountSummary(any(UUID.class));
+        verifyNoInteractions(accountServiceClient);
+        verifyNoInteractions(idempotencyService);
         verify(repository, never()).saveAndFlush(any(Transfer.class));
     }
 
     @Test
     void create_whenSourceAccountLookupFails_propagatesAccountServiceError() {
+        when(idempotencyService.findReplay(eq(CUSTOMER_ID), eq(KEY), anyString()))
+                .thenReturn(Optional.empty());
         when(accountServiceClient.getAccountSummary(SOURCE)).thenThrow(
                 new AccountServiceException(
                         HttpStatus.NOT_FOUND, SOURCE, "Not Found", "{\"detail\":\"missing\"}"
@@ -161,12 +352,14 @@ class TransferServiceImplTest {
                 .isInstanceOf(AccountServiceException.class)
                 .hasMessageContaining("404");
 
-        verify(idempotencyService, never()).begin(any(UUID.class), anyString(), anyString());
+        verify(idempotencyService, never()).reserve(any(UUID.class), anyString(), anyString());
         verify(repository, never()).saveAndFlush(any(Transfer.class));
     }
 
     @Test
     void create_whenSourceBelongsToAnotherCustomer_rejectsWithoutReservingKey() {
+        when(idempotencyService.findReplay(eq(CUSTOMER_ID), eq(KEY), anyString()))
+                .thenReturn(Optional.empty());
         when(accountServiceClient.getAccountSummary(SOURCE)).thenReturn(
                 new AccountSummary(SOURCE, OTHER_CUSTOMER_ID, "EUR", "ACTIVE")
         );
@@ -175,7 +368,7 @@ class TransferServiceImplTest {
                 .isInstanceOf(TransferValidationException.class)
                 .hasMessageContaining("was not found for this customer");
 
-        verify(idempotencyService, never()).begin(any(UUID.class), anyString(), anyString());
+        verify(idempotencyService, never()).reserve(any(UUID.class), anyString(), anyString());
         verify(repository, never()).saveAndFlush(any(Transfer.class));
     }
 
@@ -188,7 +381,9 @@ class TransferServiceImplTest {
         when(accountServiceClient.getAccountSummary(TARGET)).thenReturn(
                 new AccountSummary(TARGET, OTHER_CUSTOMER_ID, "EUR", "ACTIVE")
         );
-        when(idempotencyService.begin(eq(CUSTOMER_ID), eq(KEY), anyString()))
+        when(idempotencyService.findReplay(eq(CUSTOMER_ID), eq(KEY), anyString()))
+                .thenReturn(Optional.empty());
+        when(idempotencyService.reserve(eq(CUSTOMER_ID), eq(KEY), anyString()))
                 .thenReturn(Optional.empty());
         when(repository.saveAndFlush(any(Transfer.class))).thenAnswer(invocation -> {
             Transfer transfer = invocation.getArgument(0);
@@ -201,7 +396,7 @@ class TransferServiceImplTest {
         TransferResponse result = transferService.create(request(), admin, KEY);
 
         assertThat(result.id()).isEqualTo(TRANSFER_ID);
-        verify(idempotencyService).begin(eq(CUSTOMER_ID), eq(KEY), anyString());
+        verify(idempotencyService).reserve(eq(CUSTOMER_ID), eq(KEY), anyString());
     }
 
     @Test
@@ -210,13 +405,15 @@ class TransferServiceImplTest {
                 .isInstanceOf(TransferValidationException.class)
                 .hasMessageContaining("must be different");
 
-        verify(accountServiceClient, never()).getAccountSummary(any(UUID.class));
-        verify(idempotencyService, never()).begin(any(UUID.class), anyString(), anyString());
+        verifyNoInteractions(accountServiceClient);
+        verifyNoInteractions(idempotencyService);
         verify(repository, never()).saveAndFlush(any(Transfer.class));
     }
 
     @Test
     void create_whenSourceIsNotActive_rejectsBeforeReservingIdempotencyKey() {
+        when(idempotencyService.findReplay(eq(CUSTOMER_ID), eq(KEY), anyString()))
+                .thenReturn(Optional.empty());
         when(accountServiceClient.getAccountSummary(SOURCE)).thenReturn(
                 new AccountSummary(SOURCE, CUSTOMER_ID, "EUR", "BLOCKED")
         );
@@ -226,12 +423,14 @@ class TransferServiceImplTest {
                 .hasMessageContaining("Source account")
                 .hasMessageContaining("BLOCKED");
 
-        verify(idempotencyService, never()).begin(any(UUID.class), anyString(), anyString());
+        verify(idempotencyService, never()).reserve(any(UUID.class), anyString(), anyString());
         verify(repository, never()).saveAndFlush(any(Transfer.class));
     }
 
     @Test
     void create_whenSourceCurrencyDiffers_rejectsBeforeReservingIdempotencyKey() {
+        when(idempotencyService.findReplay(eq(CUSTOMER_ID), eq(KEY), anyString()))
+                .thenReturn(Optional.empty());
         when(accountServiceClient.getAccountSummary(SOURCE)).thenReturn(
                 new AccountSummary(SOURCE, CUSTOMER_ID, "USD", "ACTIVE")
         );
@@ -242,13 +441,15 @@ class TransferServiceImplTest {
                 .hasMessageContaining("USD")
                 .hasMessageContaining("EUR");
 
-        verify(idempotencyService, never()).begin(any(UUID.class), anyString(), anyString());
+        verify(idempotencyService, never()).reserve(any(UUID.class), anyString(), anyString());
         verify(repository, never()).saveAndFlush(any(Transfer.class));
     }
 
     @Test
     void create_whenTargetIsNotActive_rejectsBeforeReservingIdempotencyKey() {
         stubSource();
+        when(idempotencyService.findReplay(eq(CUSTOMER_ID), eq(KEY), anyString()))
+                .thenReturn(Optional.empty());
         when(accountServiceClient.getAccountSummary(TARGET)).thenReturn(
                 new AccountSummary(TARGET, OTHER_CUSTOMER_ID, "EUR", "CLOSED")
         );
@@ -258,13 +459,15 @@ class TransferServiceImplTest {
                 .hasMessageContaining("Target account")
                 .hasMessageContaining("CLOSED");
 
-        verify(idempotencyService, never()).begin(any(UUID.class), anyString(), anyString());
+        verify(idempotencyService, never()).reserve(any(UUID.class), anyString(), anyString());
         verify(repository, never()).saveAndFlush(any(Transfer.class));
     }
 
     @Test
     void create_whenTargetCurrencyDiffers_rejectsBeforeReservingIdempotencyKey() {
         stubSource();
+        when(idempotencyService.findReplay(eq(CUSTOMER_ID), eq(KEY), anyString()))
+                .thenReturn(Optional.empty());
         when(accountServiceClient.getAccountSummary(TARGET)).thenReturn(
                 new AccountSummary(TARGET, OTHER_CUSTOMER_ID, "USD", "ACTIVE")
         );
@@ -275,7 +478,7 @@ class TransferServiceImplTest {
                 .hasMessageContaining("USD")
                 .hasMessageContaining("EUR");
 
-        verify(idempotencyService, never()).begin(any(UUID.class), anyString(), anyString());
+        verify(idempotencyService, never()).reserve(any(UUID.class), anyString(), anyString());
         verify(repository, never()).saveAndFlush(any(Transfer.class));
     }
 
