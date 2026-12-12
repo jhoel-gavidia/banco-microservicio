@@ -24,7 +24,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -42,6 +41,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -67,23 +67,38 @@ class TransferOrchestratorTest {
     private final TransferMetrics metrics = mock(TransferMetrics.class);
 
     private TransferOrchestrator orchestrator;
+    private String owner;
 
     @BeforeEach
     void setUp() {
         when(transactionManager.getTransaction(any(TransactionDefinition.class)))
                 .thenReturn(new SimpleTransactionStatus());
-        when(repository.findProcessableIds(anyCollection(), any(Instant.class), any(Pageable.class)))
+        when(repository.findClaimableIds(anyCollection(), any(Instant.class), anyInt()))
                 .thenReturn(List.of(TRANSFER_ID));
         orchestrator = new TransferOrchestrator(
                 repository, client, outboxService, transactionManager, metrics,
                 10, 5, Duration.ofSeconds(2), Duration.ofMinutes(5), 0.0,
-                Duration.ofSeconds(30)
+                Duration.ofSeconds(30), Duration.ofSeconds(30)
         );
+        owner = (String) ReflectionTestUtils.getField(orchestrator, "owner");
     }
 
     @AfterEach
     void tearDown() {
         CorrelationContext.clear();
+    }
+
+    @Test
+    void pendingTransfer_leasesHeldByAnotherWorker_areNotProcessed() {
+        Transfer transfer = stubTransfer(TransferStatus.PENDING);
+        ReflectionTestUtils.setField(transfer, "leaseOwner", "another-worker");
+
+        orchestrator.processPending();
+
+        assertThat(transfer.getStatus()).isEqualTo(TransferStatus.PENDING);
+        verify(client, never()).withdraw(any(UUID.class), any(BigDecimal.class),
+                anyString(), anyString(), anyString(), anyString());
+        verify(repository, never()).save(transfer);
     }
 
     @Test
@@ -372,6 +387,8 @@ class TransferOrchestratorTest {
         );
         ReflectionTestUtils.setField(transfer, "id", TRANSFER_ID);
         ReflectionTestUtils.setField(transfer, "status", status);
+        ReflectionTestUtils.setField(transfer, "leaseOwner", owner);
+        ReflectionTestUtils.setField(transfer, "leaseUntil", Instant.now().plusSeconds(60));
         when(repository.findById(TRANSFER_ID)).thenReturn(Optional.of(transfer));
         return transfer;
     }

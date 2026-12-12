@@ -69,6 +69,12 @@ public class Transfer {
     @Column(name = "correlation_id", nullable = false, length = 128)
     private String correlationId;
 
+    @Column(name = "lease_owner", length = 100)
+    private String leaseOwner;
+
+    @Column(name = "lease_until")
+    private Instant leaseUntil;
+
     public static Transfer initiate(
             UUID customerId,
             UUID sourceAccountId,
@@ -188,6 +194,13 @@ public class Transfer {
         nextAttemptAt = null;
         failureReason = truncate(reason);
         touch();
+    }
+
+    public boolean isLeaseHeldBy(String owner, Instant now) {
+        return owner != null
+                && owner.equals(leaseOwner)
+                && leaseUntil != null
+                && leaseUntil.isAfter(now);
     }
 
     private void requireStatus(String operation, TransferStatus... expected) {
