@@ -14,7 +14,8 @@ public interface AccountServiceClient {
             UUID accountId,
             BigDecimal amount,
             String currency,
-            String reference,
+            String userReference,
+            String technicalReference,
             String idempotencyKey
     );
 
@@ -22,7 +23,8 @@ public interface AccountServiceClient {
             UUID accountId,
             BigDecimal amount,
             String currency,
-            String reference,
+            String userReference,
+            String technicalReference,
             String idempotencyKey
     );
 }
