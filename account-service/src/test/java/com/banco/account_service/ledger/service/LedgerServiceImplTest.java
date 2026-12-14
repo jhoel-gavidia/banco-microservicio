@@ -236,12 +236,32 @@ class LedgerServiceImplTest {
                 ACCOUNT_ID, REFERENCE, LedgerEntryType.CREDIT
         )).thenReturn(false);
         when(ledgerEntryRepository.saveAndFlush(any(LedgerEntry.class)))
-                .thenThrow(new DataIntegrityViolationException("uq_ledger"));
+                .thenThrow(new DataIntegrityViolationException(
+                        "ERROR: duplicate key value violates unique constraint \"uq_ledger_account_ref_type\""));
 
         assertThatThrownBy(() -> ledgerService.deposit(
                 ACCOUNT_ID, new BigDecimal("5.00"), "EUR", REFERENCE, null, null, customer
         ))
                 .isInstanceOf(DuplicateReferenceException.class);
+
+        verify(outboxService, never()).record(anyString(), any(DomainEvent.class));
+    }
+
+    @Test
+    void deposit_whenUnexpectedDataIntegrityViolation_keepsOriginalException() {
+        Account account = activeAccount();
+        stubOwnerLookup(account);
+        when(ledgerEntryRepository.existsByAccountIdAndReferenceAndType(
+                ACCOUNT_ID, REFERENCE, LedgerEntryType.CREDIT
+        )).thenReturn(false);
+        when(ledgerEntryRepository.saveAndFlush(any(LedgerEntry.class)))
+                .thenThrow(new DataIntegrityViolationException("fk_other_constraint"));
+
+        assertThatThrownBy(() -> ledgerService.deposit(
+                ACCOUNT_ID, new BigDecimal("5.00"), "EUR", REFERENCE, null, null, customer
+        ))
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .isNotInstanceOf(DuplicateReferenceException.class);
 
         verify(outboxService, never()).record(anyString(), any(DomainEvent.class));
     }

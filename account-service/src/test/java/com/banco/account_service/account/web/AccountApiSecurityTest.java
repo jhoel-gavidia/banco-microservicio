@@ -9,11 +9,14 @@ import com.banco.account_service.ledger.service.LedgerService;
 import com.banco.account_service.security.AuthenticatedCustomer;
 import com.banco.account_service.security.CustomerContext;
 import com.banco.account_service.security.SecurityConfig;
+import jakarta.persistence.OptimisticLockException;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
@@ -210,6 +213,84 @@ class AccountApiSecurityTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.type")
                         .value("https://banco.local/problems/forbidden"));
+    }
+
+    @Test
+    void getAccount_withValidTokenMissingCustomerId_returnsUnauthorizedProblem() throws Exception {
+        authenticate(jwt(List.of("ACCOUNT_READ"), null, null));
+
+        mockMvc.perform(get("/api/v1/accounts/" + ACCOUNT_ID)
+                        .header("Authorization", "Bearer " + TOKEN)
+                        .header("X-Correlation-Id", CORRELATION))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+                .andExpect(jsonPath("$.type")
+                        .value("https://banco.local/problems/unauthorized"))
+                .andExpect(jsonPath("$.correlationId").value(CORRELATION));
+    }
+
+    @Test
+    void getAccount_whenOptimisticLockFails_returnsConflictProblem() throws Exception {
+        authenticate(jwt(List.of("ACCOUNT_READ"), CUSTOMER_ID, null));
+        when(accountService.getAccountById(eq(ACCOUNT_ID), any(CustomerContext.class)))
+                .thenThrow(new OptimisticLockException("stale"));
+
+        mockMvc.perform(get("/api/v1/accounts/" + ACCOUNT_ID)
+                        .header("Authorization", "Bearer " + TOKEN)
+                        .header("X-Correlation-Id", CORRELATION))
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+                .andExpect(jsonPath("$.type")
+                        .value("https://banco.local/problems/optimistic-lock-conflict"))
+                .andExpect(jsonPath("$.correlationId").value(CORRELATION));
+    }
+
+    @Test
+    void getAccount_whenLockTimesOut_returnsServiceUnavailableProblem() throws Exception {
+        authenticate(jwt(List.of("ACCOUNT_READ"), CUSTOMER_ID, null));
+        when(accountService.getAccountById(eq(ACCOUNT_ID), any(CustomerContext.class)))
+                .thenThrow(new CannotAcquireLockException("timeout"));
+
+        mockMvc.perform(get("/api/v1/accounts/" + ACCOUNT_ID)
+                        .header("Authorization", "Bearer " + TOKEN)
+                        .header("X-Correlation-Id", CORRELATION))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+                .andExpect(jsonPath("$.type")
+                        .value("https://banco.local/problems/lock-timeout"))
+                .andExpect(jsonPath("$.correlationId").value(CORRELATION));
+    }
+
+    @Test
+    void getAccount_whenUnexpectedDataIntegrityOccurs_returnsConflictProblem() throws Exception {
+        authenticate(jwt(List.of("ACCOUNT_READ"), CUSTOMER_ID, null));
+        when(accountService.getAccountById(eq(ACCOUNT_ID), any(CustomerContext.class)))
+                .thenThrow(new DataIntegrityViolationException("fk_other"));
+
+        mockMvc.perform(get("/api/v1/accounts/" + ACCOUNT_ID)
+                        .header("Authorization", "Bearer " + TOKEN)
+                        .header("X-Correlation-Id", CORRELATION))
+                .andExpect(status().isConflict())
+                .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+                .andExpect(jsonPath("$.type")
+                        .value("https://banco.local/problems/data-integrity-violation"))
+                .andExpect(jsonPath("$.correlationId").value(CORRELATION));
+    }
+
+    @Test
+    void getAccount_whenUnexpectedErrorOccurs_returnsInternalProblem() throws Exception {
+        authenticate(jwt(List.of("ACCOUNT_READ"), CUSTOMER_ID, null));
+        when(accountService.getAccountById(eq(ACCOUNT_ID), any(CustomerContext.class)))
+                .thenThrow(new RuntimeException("boom"));
+
+        mockMvc.perform(get("/api/v1/accounts/" + ACCOUNT_ID)
+                        .header("Authorization", "Bearer " + TOKEN)
+                        .header("X-Correlation-Id", CORRELATION))
+                .andExpect(status().isInternalServerError())
+                .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+                .andExpect(jsonPath("$.type")
+                        .value("https://banco.local/problems/internal-error"))
+                .andExpect(jsonPath("$.correlationId").value(CORRELATION));
     }
 
     @Test

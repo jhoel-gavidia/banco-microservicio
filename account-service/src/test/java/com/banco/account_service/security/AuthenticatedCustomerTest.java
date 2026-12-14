@@ -59,18 +59,18 @@ class AuthenticatedCustomerTest {
     }
 
     @Test
-    void current_withJwtMissingCustomerId_throwsIllegalState() {
+    void current_withJwtMissingCustomerId_throwsAuthenticationException() {
         authenticate(jwtWithoutCustomerId(), "ROLE_ACCOUNT_READ");
 
         assertThatThrownBy(authenticatedCustomer::current)
-                .isInstanceOf(IllegalStateException.class)
+                .isInstanceOf(MissingCustomerClaimException.class)
                 .hasMessageContaining("missing the customerId claim");
     }
 
     @Test
-    void current_withoutAuthentication_throwsIllegalState() {
+    void current_withoutAuthentication_throwsAuthenticationException() {
         assertThatThrownBy(authenticatedCustomer::current)
-                .isInstanceOf(IllegalStateException.class)
+                .isInstanceOf(MissingCustomerClaimException.class)
                 .hasMessageContaining("No authenticated JWT");
     }
 

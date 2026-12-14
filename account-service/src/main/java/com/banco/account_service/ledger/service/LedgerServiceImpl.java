@@ -158,7 +158,10 @@ public class LedgerServiceImpl implements LedgerService {
             metrics.movement(type);
             response = ledgerEntryMapper.toResponse(saved);
         } catch (DataIntegrityViolationException ex) {
-            throw new DuplicateReferenceException(accountId, ledgerReference, type);
+            if (isDuplicateReferenceViolation(ex)) {
+                throw new DuplicateReferenceException(accountId, ledgerReference, type);
+            }
+            throw ex;
         }
 
         if (idempotent) {
@@ -212,6 +215,16 @@ public class LedgerServiceImpl implements LedgerService {
         } catch (NoSuchAlgorithmException ex) {
             throw new IllegalStateException("SHA-256 is not available", ex);
         }
+    }
+
+    private boolean isDuplicateReferenceViolation(DataIntegrityViolationException ex) {
+        String message = ex.getMostSpecificCause() != null ? ex.getMostSpecificCause().getMessage() : ex.getMessage();
+        if (message == null) {
+            return false;
+        }
+        String normalized = message.toLowerCase();
+        return normalized.contains("uq_ledger_account_ref_type")
+                || (normalized.contains("duplicate key") && normalized.contains("reference"));
     }
 
     private LedgerEntryResponse deserialize(String body) {

@@ -18,7 +18,7 @@ public class AuthenticatedCustomer {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
 
         if (authentication == null || !(authentication.getPrincipal() instanceof Jwt jwt)) {
-            throw new IllegalStateException("No authenticated JWT in the security context");
+            throw new MissingCustomerClaimException("No authenticated JWT in the security context");
         }
 
         boolean internal = hasAuthority(authentication, INTERNAL_ROLE);
@@ -40,9 +40,13 @@ public class AuthenticatedCustomer {
 
     private UUID customerIdFromJwt(Jwt jwt) {
         String claim = jwt.getClaimAsString("customerId");
-        if (claim == null) {
-            throw new IllegalStateException("JWT is missing the customerId claim");
+        if (claim == null || claim.isBlank()) {
+            throw new MissingCustomerClaimException("JWT is missing the customerId claim");
         }
-        return UUID.fromString(claim);
+        try {
+            return UUID.fromString(claim);
+        } catch (IllegalArgumentException ex) {
+            throw new MissingCustomerClaimException("JWT has an invalid customerId claim");
+        }
     }
 }
