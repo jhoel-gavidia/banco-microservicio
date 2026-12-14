@@ -30,7 +30,7 @@ Endpoints:
 - `GET /api/v1/accounts/{id}` → 200 o 404.
 - `POST /api/v1/accounts/{id}/deposits` → 201. Body: `amount`, `currency` (opcional), `reference`, `technicalReference` (opcional, uso interno). Solo `admin` o el service account de `transfer-service` con `account_internal`.
 - `POST /api/v1/accounts/{id}/withdrawals` → 201. Body: `amount`, `currency` (opcional), `reference`, `technicalReference` (opcional, uso interno).
-- `GET /api/v1/accounts/{id}/movements` → 200 con el historial.
+- `GET /api/v1/accounts/{id}/movements?page=0&size=20` → 200 con historial paginado (`items`, `page`, `size`, `totalItems`, `totalPages`), ordenado por secuencia descendente; `size` máximo 100.
 - `GET /api/v1/internal/accounts/{id}` → 200 o 404. Solo para el service account con `account_internal`; expone `id`, `currency` y `status` sin filtrar por propietario.
 - `GET /actuator/health`, `GET /actuator/metrics`, `GET /actuator/prometheus`.
 
@@ -42,7 +42,7 @@ Solo las cuentas `ACTIVE` pueden mover saldo. Un depósito o retiro sobre `BLOCK
 
 - `POST /api/v1/transfers` → 201. Body: `sourceAccountId`, `targetAccountId`, `amount`, `currency`, `reference`. Exige el header `Idempotency-Key`. Valida que origen y destino sean distintos, que ambas cuentas estén `ACTIVE` y que su moneda coincida con la de la transferencia; los rechazos responden 400/409/422 sin mover saldo ni reservar la clave de idempotencia.
 - `GET /api/v1/transfers/{id}` → 200 o 404.
-- `GET /api/v1/transfers` → 200 con las transferencias del propietario, o todas si es `admin`.
+- `GET /api/v1/transfers?page=0&size=20` → 200 con transferencias paginadas (`items`, `page`, `size`, `totalItems`, `totalPages`) del propietario, o todas si es `admin`; `size` máximo 100 y orden estable por fecha de creación descendente + id.
 - `POST /api/v1/transfers/{id}/receipts` → 201/202/409/503. Sube un comprobante (`multipart/form-data`, campo `file`).
 - `GET /api/v1/transfers/{id}/receipts` → 200 con los comprobantes de la transferencia.
 - `GET /api/v1/transfers/{id}/receipts/{receiptId}/file` → 200 con el archivo verificado, o 404/502.
@@ -386,3 +386,4 @@ Cosas de versión que conviene recordar:
 - El service account de `transfer-service` llama a `account-service` con su propio token de `client_credentials`. La cabecera `X-Customer-Id` solo se acepta con `account_internal`; ese rol puede mover saldo en cualquier cuenta, pero las lecturas siguen filtrando por propietario. `admin` es el único que ve todas las cuentas.
 - Los scopes no filtran por usuario: la API de transferencias pide scope y rol a la vez. Un token con `transfer.write` pero sin `transfer_write` recibe 403.
 - La saga no mantiene una transacción abierta mientras llama a `account-service`. Cada transición de estado y su evento se guardan juntos, y las claves `transfer-{id}-debit`, `-credit` y `-refund` hacen que reintentar una llamada ya exitosa no duplique el cargo.
+
