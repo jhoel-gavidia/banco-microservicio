@@ -29,6 +29,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import com.banco.transfer_service.transfer.dto.PageResponse;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -239,14 +240,14 @@ class TransferApiSecurityTest {
     @Test
     void list_asAdmin_usesAdminContext() throws Exception {
         authenticate("transfer.read", List.of("TRANSFER_READ", "ADMIN"), true);
-        when(transferService.list(any(CustomerContext.class))).thenReturn(List.of());
+        when(transferService.list(any(CustomerContext.class), any(Integer.class), any(Integer.class))).thenReturn(new PageResponse<>(List.of(), 0, 20, 0, 0));
 
         mockMvc.perform(get("/api/v1/transfers")
                         .header("Authorization", "Bearer " + TOKEN))
                 .andExpect(status().isOk());
 
         ArgumentCaptor<CustomerContext> customer = ArgumentCaptor.forClass(CustomerContext.class);
-        verify(transferService).list(customer.capture());
+        verify(transferService).list(customer.capture(), any(Integer.class), any(Integer.class));
         assertThat(customer.getValue().admin()).isTrue();
     }
 
@@ -405,6 +406,7 @@ class TransferApiSecurityTest {
         );
     }
 }
+
 
 
 
