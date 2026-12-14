@@ -2,6 +2,8 @@ package com.banco.transfer_service.transfer.repository;
 
 import com.banco.transfer_service.transfer.domain.Transfer;
 import com.banco.transfer_service.transfer.domain.TransferStatus;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -18,9 +20,9 @@ public interface TransferRepository extends JpaRepository<Transfer, UUID> {
 
     Optional<Transfer> findByIdAndCustomerId(UUID id, UUID customerId);
 
-    List<Transfer> findAllByCustomerIdOrderByCreatedAtDesc(UUID customerId);
+    Page<Transfer> findAllByCustomerId(UUID customerId, Pageable pageable);
 
-    List<Transfer> findAllByOrderByCreatedAtDesc();
+    Page<Transfer> findAllBy(Pageable pageable);
 
     @Query(value = """
             SELECT id FROM transfers

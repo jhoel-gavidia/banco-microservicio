@@ -2,6 +2,7 @@ package com.banco.account_service.ledger.web;
 
 import com.banco.account_service.ledger.dto.LedgerEntryResponse;
 import com.banco.account_service.ledger.dto.MoneyMovementRequest;
+import com.banco.account_service.ledger.dto.PageResponse;
 import com.banco.account_service.ledger.service.LedgerService;
 import com.banco.account_service.security.AuthenticatedCustomer;
 import jakarta.validation.Valid;
@@ -14,9 +15,9 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -56,11 +57,13 @@ public class LedgerController {
     }
 
     @GetMapping("/movements")
-    public ResponseEntity<List<LedgerEntryResponse>> getMovements(
-            @PathVariable UUID accountId
+    public ResponseEntity<PageResponse<LedgerEntryResponse>> getMovements(
+            @PathVariable UUID accountId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size
     ) {
         return ResponseEntity.ok(
-                ledgerService.getMovements(accountId, authenticatedCustomer.current())
+                ledgerService.getMovements(accountId, authenticatedCustomer.current(), page, size)
         );
     }
 }

@@ -36,6 +36,9 @@ import org.springframework.transaction.support.DefaultTransactionStatus;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -49,6 +52,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
@@ -520,27 +524,35 @@ class TransferServiceImplTest {
     @Test
     void list_asOwner_returnsOnlyCustomerTransfers() {
         Transfer transfer = transfer();
-        when(repository.findAllByCustomerIdOrderByCreatedAtDesc(CUSTOMER_ID))
-                .thenReturn(List.of(transfer));
+        when(repository.findAllByCustomerId(eq(CUSTOMER_ID), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(transfer), PageRequest.of(0, 20), 1));
         when(mapper.toResponse(transfer)).thenReturn(response(TRANSFER_ID));
 
-        List<TransferResponse> result = transferService.list(customer);
+        var result = transferService.list(customer, 0, 20);
 
-        assertThat(result).hasSize(1);
-        verify(repository).findAllByCustomerIdOrderByCreatedAtDesc(CUSTOMER_ID);
-        verify(repository, never()).findAllByOrderByCreatedAtDesc();
+        assertThat(result.items()).hasSize(1);
+        assertThat(result.totalItems()).isEqualTo(1);
+        verify(repository).findAllByCustomerId(eq(CUSTOMER_ID), argThat(pageable ->
+                pageable.getPageNumber() == 0
+                        && pageable.getPageSize() == 20
+                        && pageable.getSort().getOrderFor("createdAt") != null
+                        && pageable.getSort().getOrderFor("createdAt").isDescending()
+        ));
+        verify(repository, never()).findAllBy(any(Pageable.class));
     }
 
     @Test
-    void list_asAdmin_returnsAllTransfers() {
-        when(repository.findAllByOrderByCreatedAtDesc()).thenReturn(List.of());
+    void list_asAdmin_returnsAllTransfersAndClampsSize() {
+        when(repository.findAllBy(any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 100), 0));
 
-        transferService.list(new CustomerContext(CUSTOMER_ID, true));
+        transferService.list(new CustomerContext(CUSTOMER_ID, true), -1, 500);
 
-        verify(repository).findAllByOrderByCreatedAtDesc();
-        verify(repository, never()).findAllByCustomerIdOrderByCreatedAtDesc(any(UUID.class));
+        verify(repository).findAllBy(argThat(pageable ->
+                pageable.getPageNumber() == 0 && pageable.getPageSize() == 100
+        ));
+        verify(repository, never()).findAllByCustomerId(any(UUID.class), any(Pageable.class));
     }
-
     private void stubClient() {
         stubSource();
         when(accountServiceClient.getAccountSummary(TARGET)).thenReturn(
@@ -580,3 +592,7 @@ class TransferServiceImplTest {
         );
     }
 }
+
+
+
+

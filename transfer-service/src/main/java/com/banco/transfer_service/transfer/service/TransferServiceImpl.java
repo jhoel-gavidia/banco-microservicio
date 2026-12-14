@@ -15,10 +15,14 @@ import com.banco.transfer_service.transfer.dto.CreateTransferRequest;
 import com.banco.transfer_service.transfer.dto.TransferResponse;
 import com.banco.transfer_service.transfer.exception.TransferNotFoundException;
 import com.banco.transfer_service.transfer.exception.TransferValidationException;
+import com.banco.transfer_service.transfer.dto.PageResponse;
 import com.banco.transfer_service.transfer.mapper.TransferMapper;
 import com.banco.transfer_service.transfer.repository.TransferRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -117,14 +121,33 @@ public class TransferServiceImpl implements TransferService {
         return mapper.toResponse(transfer);
     }
 
+    private static final int DEFAULT_PAGE = 0;
+    private static final int DEFAULT_SIZE = 20;
+    private static final int MAX_SIZE = 100;
+
     @Override
     @Transactional(readOnly = true)
-    public List<TransferResponse> list(CustomerContext customer) {
-        List<Transfer> transfers = customer.admin()
-                ? repository.findAllByOrderByCreatedAtDesc()
-                : repository.findAllByCustomerIdOrderByCreatedAtDesc(customer.customerId());
+    public PageResponse<TransferResponse> list(CustomerContext customer, int page, int size) {
+        int safePage = Math.max(page, DEFAULT_PAGE);
+        int safeSize = size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
+        PageRequest pageable = PageRequest.of(
+                safePage,
+                safeSize,
+                Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("id"))
+        );
 
-        return transfers.stream().map(mapper::toResponse).toList();
+        Page<TransferResponse> transfers = (customer.admin()
+                ? repository.findAllBy(pageable)
+                : repository.findAllByCustomerId(customer.customerId(), pageable))
+                .map(mapper::toResponse);
+
+        return new PageResponse<>(
+                transfers.getContent(),
+                transfers.getNumber(),
+                transfers.getSize(),
+                transfers.getTotalElements(),
+                transfers.getTotalPages()
+        );
     }
 
     private CreateOutcome createInTransaction(

@@ -2,6 +2,7 @@ package com.banco.transfer_service.transfer.web;
 
 import com.banco.transfer_service.security.AuthenticatedCustomer;
 import com.banco.transfer_service.transfer.dto.CreateTransferRequest;
+import com.banco.transfer_service.transfer.dto.PageResponse;
 import com.banco.transfer_service.transfer.dto.TransferResponse;
 import com.banco.transfer_service.transfer.service.TransferService;
 import jakarta.validation.Valid;
@@ -13,10 +14,10 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.net.URI;
-import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -49,7 +50,10 @@ public class TransferController {
     }
 
     @GetMapping
-    public List<TransferResponse> list() {
-        return transferService.list(authenticatedCustomer.current());
+    public PageResponse<TransferResponse> list(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size
+    ) {
+        return transferService.list(authenticatedCustomer.current(), page, size);
     }
 }
