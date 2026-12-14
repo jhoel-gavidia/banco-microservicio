@@ -8,6 +8,9 @@ import com.banco.transfer_service.transfer.web.GlobalExceptionHandler;
 import com.banco.transfer_service.transfer.web.TransferController;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import jakarta.persistence.OptimisticLockException;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -72,7 +75,7 @@ class AuthenticatedCustomerTest {
     }
 
     @Test
-    void current_withoutClaim_throwsIllegalState() {
+    void current_withoutClaim_throwsAuthenticationException() {
         Jwt jwt = Jwt.withTokenValue("token")
                 .header("alg", "none")
                 .claim("sub", "user")
@@ -84,14 +87,14 @@ class AuthenticatedCustomerTest {
         );
 
         assertThatThrownBy(authenticatedCustomer::current)
-                .isInstanceOf(IllegalStateException.class)
+                .isInstanceOf(MissingCustomerClaimException.class)
                 .hasMessageContaining("missing the customerId claim");
     }
 
     @Test
-    void current_withoutAuthentication_throwsIllegalState() {
+    void current_withoutAuthentication_throwsAuthenticationException() {
         assertThatThrownBy(authenticatedCustomer::current)
-                .isInstanceOf(IllegalStateException.class)
+                .isInstanceOf(MissingCustomerClaimException.class)
                 .hasMessageContaining("No authenticated JWT");
     }
 
@@ -301,6 +304,79 @@ class TransferApiSecurityTest {
                 .andExpect(jsonPath("$.correlationId").value(CORRELATION));
     }
 
+    @Test
+    void getById_withValidTokenMissingCustomerId_returnsUnauthorizedProblem() throws Exception {
+        authenticate("transfer.read", List.of("TRANSFER_READ"), false);
+
+        mockMvc.perform(get("/api/v1/transfers/" + TRANSFER_ID)
+                        .header("Authorization", "Bearer " + TOKEN)
+                        .header("X-Correlation-Id", CORRELATION))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+                .andExpect(jsonPath("$.type")
+                        .value("https://banco.local/problems/unauthorized"))
+                .andExpect(jsonPath("$.correlationId").value(CORRELATION));
+    }
+
+    @Test
+    void getById_whenOptimisticLockFails_returnsConflictProblem() throws Exception {
+        authenticate("transfer.read", List.of("TRANSFER_READ"), true);
+        when(transferService.getById(eq(TRANSFER_ID), any(CustomerContext.class)))
+                .thenThrow(new OptimisticLockException("stale"));
+
+        mockMvc.perform(get("/api/v1/transfers/" + TRANSFER_ID)
+                        .header("Authorization", "Bearer " + TOKEN)
+                        .header("X-Correlation-Id", CORRELATION))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.type")
+                        .value("https://banco.local/problems/optimistic-lock-conflict"))
+                .andExpect(jsonPath("$.correlationId").value(CORRELATION));
+    }
+
+    @Test
+    void getById_whenLockTimesOut_returnsServiceUnavailableProblem() throws Exception {
+        authenticate("transfer.read", List.of("TRANSFER_READ"), true);
+        when(transferService.getById(eq(TRANSFER_ID), any(CustomerContext.class)))
+                .thenThrow(new CannotAcquireLockException("timeout"));
+
+        mockMvc.perform(get("/api/v1/transfers/" + TRANSFER_ID)
+                        .header("Authorization", "Bearer " + TOKEN)
+                        .header("X-Correlation-Id", CORRELATION))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.type")
+                        .value("https://banco.local/problems/lock-timeout"))
+                .andExpect(jsonPath("$.correlationId").value(CORRELATION));
+    }
+
+    @Test
+    void getById_whenUnexpectedDataIntegrityOccurs_returnsConflictProblem() throws Exception {
+        authenticate("transfer.read", List.of("TRANSFER_READ"), true);
+        when(transferService.getById(eq(TRANSFER_ID), any(CustomerContext.class)))
+                .thenThrow(new DataIntegrityViolationException("fk_other"));
+
+        mockMvc.perform(get("/api/v1/transfers/" + TRANSFER_ID)
+                        .header("Authorization", "Bearer " + TOKEN)
+                        .header("X-Correlation-Id", CORRELATION))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.type")
+                        .value("https://banco.local/problems/data-integrity-violation"))
+                .andExpect(jsonPath("$.correlationId").value(CORRELATION));
+    }
+
+    @Test
+    void getById_whenUnexpectedErrorOccurs_returnsInternalProblem() throws Exception {
+        authenticate("transfer.read", List.of("TRANSFER_READ"), true);
+        when(transferService.getById(eq(TRANSFER_ID), any(CustomerContext.class)))
+                .thenThrow(new RuntimeException("boom"));
+
+        mockMvc.perform(get("/api/v1/transfers/" + TRANSFER_ID)
+                        .header("Authorization", "Bearer " + TOKEN)
+                        .header("X-Correlation-Id", CORRELATION))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.type")
+                        .value("https://banco.local/problems/internal-error"))
+                .andExpect(jsonPath("$.correlationId").value(CORRELATION));
+    }
     private void authenticate(String scope, List<String> roles, boolean withCustomerId) {
         var builder = Jwt.withTokenValue(TOKEN)
                 .header("alg", "none")
@@ -329,3 +405,6 @@ class TransferApiSecurityTest {
         );
     }
 }
+
+
+
