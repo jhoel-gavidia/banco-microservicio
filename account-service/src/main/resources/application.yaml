@@ -14,6 +14,11 @@ spring:
     open-in-view: false
     hibernate:
       ddl-auto: validate
+    properties:
+      jakarta:
+        persistence:
+          lock:
+            timeout: ${DB_LOCK_TIMEOUT_MS:3000}
 
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
@@ -81,3 +86,4 @@ management:
 logging:
   pattern:
     level: "%5p [${spring.application.name:},%X{correlationId:-}]"
+

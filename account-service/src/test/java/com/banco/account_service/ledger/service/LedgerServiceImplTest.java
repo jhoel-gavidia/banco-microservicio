@@ -32,6 +32,9 @@ import tools.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -39,6 +42,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -338,35 +342,47 @@ class LedgerServiceImplTest {
     }
 
     @Test
-    void getMovements_asOwner_returnsMappedEntries() {
+    void getMovements_asOwner_returnsPagedMappedEntries() {
         Account account = activeAccount();
         when(accountRepository.findByIdAndCustomerId(ACCOUNT_ID, CUSTOMER_ID))
                 .thenReturn(Optional.of(account));
         LedgerEntry entry = LedgerEntry.credit(
                 account, BigDecimal.ONE, BigDecimal.ONE, REFERENCE, REFERENCE
         );
-        when(ledgerEntryRepository.findByAccountIdOrderByEntrySeqDesc(ACCOUNT_ID))
-                .thenReturn(List.of(entry));
+        when(ledgerEntryRepository.findByAccountId(eq(ACCOUNT_ID), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(entry), PageRequest.of(0, 20), 1));
         when(ledgerEntryMapper.toResponse(entry)).thenReturn(response(
                 LedgerEntryType.CREDIT, BigDecimal.ONE
         ));
 
-        List<LedgerEntryResponse> movements = ledgerService.getMovements(ACCOUNT_ID, customer);
+        var movements = ledgerService.getMovements(ACCOUNT_ID, customer, 0, 20);
 
-        assertThat(movements).hasSize(1);
-        assertThat(movements.getFirst().reference()).isEqualTo(REFERENCE);
+        assertThat(movements.items()).hasSize(1);
+        assertThat(movements.items().getFirst().reference()).isEqualTo(REFERENCE);
+        assertThat(movements.page()).isZero();
+        assertThat(movements.size()).isEqualTo(20);
+        assertThat(movements.totalItems()).isEqualTo(1);
+        verify(ledgerEntryRepository).findByAccountId(eq(ACCOUNT_ID), argThat(pageable ->
+                pageable.getPageNumber() == 0
+                        && pageable.getPageSize() == 20
+                        && pageable.getSort().getOrderFor("entrySeq") != null
+                        && pageable.getSort().getOrderFor("entrySeq").isDescending()
+        ));
     }
 
     @Test
-    void getMovements_asAdmin_usesUnscopedOwnershipCheck() {
+    void getMovements_asAdmin_usesUnscopedOwnershipCheckAndClampsPageSize() {
         when(accountRepository.existsById(ACCOUNT_ID)).thenReturn(true);
-        when(ledgerEntryRepository.findByAccountIdOrderByEntrySeqDesc(ACCOUNT_ID))
-                .thenReturn(List.of());
+        when(ledgerEntryRepository.findByAccountId(eq(ACCOUNT_ID), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 100), 0));
 
-        ledgerService.getMovements(ACCOUNT_ID, new CustomerContext(CUSTOMER_ID, true, false));
+        ledgerService.getMovements(ACCOUNT_ID, new CustomerContext(CUSTOMER_ID, true, false), -1, 500);
 
         verify(accountRepository).existsById(ACCOUNT_ID);
         verify(accountRepository, never()).findByIdAndCustomerId(any(UUID.class), any(UUID.class));
+        verify(ledgerEntryRepository).findByAccountId(eq(ACCOUNT_ID), argThat(pageable ->
+                pageable.getPageNumber() == 0 && pageable.getPageSize() == 100
+        ));
     }
 
     @Test
@@ -374,13 +390,11 @@ class LedgerServiceImplTest {
         when(accountRepository.findByIdAndCustomerId(ACCOUNT_ID, CUSTOMER_ID))
                 .thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> ledgerService.getMovements(ACCOUNT_ID, customer))
+        assertThatThrownBy(() -> ledgerService.getMovements(ACCOUNT_ID, customer, 0, 20))
                 .isInstanceOf(com.banco.account_service.account.exception.AccountNotFoundException.class);
 
-        verify(ledgerEntryRepository, never())
-                .findByAccountIdOrderByEntrySeqDesc(any(UUID.class));
+        verify(ledgerEntryRepository, never()).findByAccountId(any(UUID.class), any(Pageable.class));
     }
-
     private Account activeAccount() {
         Account account = Account.open(CUSTOMER_ID, NUMBER, "EUR");
         ReflectionTestUtils.setField(account, "id", ACCOUNT_ID);
@@ -412,3 +426,5 @@ class LedgerServiceImplTest {
         );
     }
 }
+
+

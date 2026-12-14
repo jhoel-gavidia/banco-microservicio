@@ -13,6 +13,7 @@ import com.banco.account_service.outbox.event.AccountMovementEvent;
 import com.banco.account_service.ledger.LedgerEntry;
 import com.banco.account_service.ledger.LedgerEntryType;
 import com.banco.account_service.ledger.dto.LedgerEntryResponse;
+import com.banco.account_service.ledger.dto.PageResponse;
 import com.banco.account_service.ledger.exception.CurrencyMismatchException;
 import com.banco.account_service.ledger.exception.DuplicateReferenceException;
 import com.banco.account_service.ledger.mapper.LedgerEntryMapper;
@@ -22,6 +23,9 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -174,8 +178,12 @@ public class LedgerServiceImpl implements LedgerService {
         return response;
     }
 
+    private static final int DEFAULT_PAGE = 0;
+    private static final int DEFAULT_SIZE = 20;
+    private static final int MAX_SIZE = 100;
+
     @Override
-    public List<LedgerEntryResponse> getMovements(UUID accountId, CustomerContext customer) {
+    public PageResponse<LedgerEntryResponse> getMovements(UUID accountId, CustomerContext customer, int page, int size) {
         boolean owned = customer.admin()
                 ? accountRepository.existsById(accountId)
                 : accountRepository.findByIdAndCustomerId(accountId, customer.customerId()).isPresent();
@@ -184,9 +192,25 @@ public class LedgerServiceImpl implements LedgerService {
             throw new AccountNotFoundException(accountId);
         }
 
-        return ledgerEntryRepository.findByAccountIdOrderByEntrySeqDesc(accountId).stream()
-                .map(ledgerEntryMapper::toResponse)
-                .toList();
+        int safePage = Math.max(page, DEFAULT_PAGE);
+        int safeSize = size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
+        PageRequest pageable = PageRequest.of(
+                safePage,
+                safeSize,
+                Sort.by(Sort.Order.desc("entrySeq"), Sort.Order.desc("id"))
+        );
+
+        Page<LedgerEntryResponse> movements = ledgerEntryRepository
+                .findByAccountId(accountId, pageable)
+                .map(ledgerEntryMapper::toResponse);
+
+        return new PageResponse<>(
+                movements.getContent(),
+                movements.getNumber(),
+                movements.getSize(),
+                movements.getTotalElements(),
+                movements.getTotalPages()
+        );
     }
 
     private static String normalizeCurrency(String currency) {
