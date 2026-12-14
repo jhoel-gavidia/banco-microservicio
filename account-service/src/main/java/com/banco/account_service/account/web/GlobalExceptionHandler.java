@@ -11,6 +11,13 @@ import com.banco.account_service.idempotency.exception.IdempotencyKeyReusedExcep
 import com.banco.account_service.ledger.exception.CurrencyMismatchException;
 import com.banco.account_service.ledger.exception.DuplicateReferenceException;
 import com.banco.account_service.security.SecurityProblems;
+import jakarta.persistence.LockTimeoutException;
+import jakarta.persistence.OptimisticLockException;
+import jakarta.persistence.PessimisticLockException;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
@@ -194,6 +201,44 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(withCorrelation(problem));
     }
 
+    @ExceptionHandler({OptimisticLockingFailureException.class, OptimisticLockException.class})
+    public ResponseEntity<ProblemDetail> handleOptimisticLock(Exception ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.CONFLICT, "The resource was modified by another request, please retry"
+        );
+        problem.setType(URI.create("https://banco.local/problems/optimistic-lock-conflict"));
+        problem.setTitle("Conflict");
+
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(withCorrelation(problem));
+    }
+
+    @ExceptionHandler({
+            PessimisticLockingFailureException.class,
+            PessimisticLockException.class,
+            LockTimeoutException.class,
+            CannotAcquireLockException.class
+    })
+    public ResponseEntity<ProblemDetail> handleLockTimeout(Exception ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.SERVICE_UNAVAILABLE, "The resource is temporarily locked, please retry"
+        );
+        problem.setType(URI.create("https://banco.local/problems/lock-timeout"));
+        problem.setTitle("Resource temporarily locked");
+
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(withCorrelation(problem));
+    }
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ProblemDetail> handleDataIntegrity(DataIntegrityViolationException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.CONFLICT, "The request conflicts with current data"
+        );
+        problem.setType(URI.create("https://banco.local/problems/data-integrity-violation"));
+        problem.setTitle("Data integrity violation");
+
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(withCorrelation(problem));
+    }
+
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<ProblemDetail> handleAccessDenied(AccessDeniedException ex) {
         ProblemDetail problem = SecurityProblems.forbidden(ex.getMessage());
@@ -206,6 +251,28 @@ public class GlobalExceptionHandler {
         ProblemDetail problem = SecurityProblems.unauthorized(ex.getMessage());
 
         return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(withCorrelation(problem));
+    }
+
+    @ExceptionHandler(IllegalStateException.class)
+    public ResponseEntity<ProblemDetail> handleIllegalState(IllegalStateException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.INTERNAL_SERVER_ERROR, "The request could not be completed"
+        );
+        problem.setType(URI.create("https://banco.local/problems/internal-error"));
+        problem.setTitle("Internal Server Error");
+
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(withCorrelation(problem));
+    }
+
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<ProblemDetail> handleUnexpected(Exception ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.INTERNAL_SERVER_ERROR, "An unexpected error occurred"
+        );
+        problem.setType(URI.create("https://banco.local/problems/internal-error"));
+        problem.setTitle("Internal Server Error");
+
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(withCorrelation(problem));
     }
 
     private ProblemDetail withCorrelation(ProblemDetail problem) {
