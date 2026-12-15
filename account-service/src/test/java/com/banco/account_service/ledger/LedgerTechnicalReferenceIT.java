@@ -1,5 +1,6 @@
 package com.banco.account_service.ledger;
 
+import com.banco.account_service.correlation.CorrelationContext;
 import com.banco.account_service.ledger.dto.LedgerEntryResponse;
 import com.banco.account_service.ledger.exception.DuplicateReferenceException;
 import com.banco.account_service.ledger.service.LedgerService;
@@ -26,37 +27,47 @@ class LedgerTechnicalReferenceIT extends PostgresIntegrationTest {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
-    private final CustomerContext internal = new CustomerContext(null, false, true);
+    private final UUID actorId = UUID.randomUUID();
+    private final CustomerContext internal = new CustomerContext(null, actorId, false, true);
 
     @Test
     void sameUserReferenceWithDifferentTechnicalReferences_doesNotCollide() {
-        UUID accountId = insertAccount();
+        CorrelationContext.set("corr-it-37");
+        try {
+            UUID accountId = insertAccount();
 
-        LedgerEntryResponse first = ledgerService.deposit(
-                accountId, new BigDecimal("10.00"), "EUR", "Alquiler",
-                "TRF-" + UUID.randomUUID() + "-DEBIT", "key-1", internal
-        );
-        LedgerEntryResponse second = ledgerService.deposit(
-                accountId, new BigDecimal("10.00"), "EUR", "Alquiler",
-                "TRF-" + UUID.randomUUID() + "-DEBIT", "key-2", internal
-        );
+            LedgerEntryResponse first = ledgerService.deposit(
+                    accountId, new BigDecimal("10.00"), "EUR", "Alquiler",
+                    "TRF-" + UUID.randomUUID() + "-DEBIT", "key-1", internal
+            );
+            LedgerEntryResponse second = ledgerService.deposit(
+                    accountId, new BigDecimal("10.00"), "EUR", "Alquiler",
+                    "TRF-" + UUID.randomUUID() + "-DEBIT", "key-2", internal
+            );
 
-        assertThat(first.reference()).isEqualTo("Alquiler");
-        assertThat(second.reference()).isEqualTo("Alquiler");
-        assertThat(first.technicalReference()).startsWith("TRF-");
-        assertThat(second.technicalReference()).startsWith("TRF-");
+            assertThat(first.reference()).isEqualTo("Alquiler");
+            assertThat(second.reference()).isEqualTo("Alquiler");
+            assertThat(first.technicalReference()).startsWith("TRF-");
+            assertThat(second.technicalReference()).startsWith("TRF-");
 
-        Integer count = jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM ledger_entries WHERE account_id = ?", Integer.class, accountId
-        );
-        assertThat(count).isEqualTo(2);
+            Integer count = jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM ledger_entries WHERE account_id = ?", Integer.class, accountId
+            );
+            assertThat(count).isEqualTo(2);
 
-        Map<String, Object> row = jdbcTemplate.queryForMap(
-                "SELECT reference, user_reference FROM ledger_entries WHERE id = ?",
-                first.id()
-        );
-        assertThat(row.get("reference")).isEqualTo(first.technicalReference());
-        assertThat(row.get("user_reference")).isEqualTo("Alquiler");
+            Map<String, Object> row = jdbcTemplate.queryForMap(
+                    "SELECT reference, user_reference, actor_id, actor_type, correlation_id, source FROM ledger_entries WHERE id = ?",
+                    first.id()
+            );
+            assertThat(row.get("reference")).isEqualTo(first.technicalReference());
+            assertThat(row.get("user_reference")).isEqualTo("Alquiler");
+            assertThat(row.get("actor_id")).isEqualTo(actorId);
+            assertThat(row.get("actor_type")).isEqualTo("INTERNAL");
+            assertThat(row.get("correlation_id")).isEqualTo("corr-it-37");
+            assertThat(row.get("source")).isEqualTo("INTERNAL");
+        } finally {
+            CorrelationContext.clear();
+        }
     }
 
     @Test

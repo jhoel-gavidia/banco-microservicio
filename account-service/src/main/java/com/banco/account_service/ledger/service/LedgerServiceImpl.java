@@ -140,8 +140,10 @@ public class LedgerServiceImpl implements LedgerService {
                 : account.debit(amount);
 
         LedgerEntry entry = type == LedgerEntryType.CREDIT
-                ? LedgerEntry.credit(account, amount, balanceAfter, ledgerReference, reference)
-                : LedgerEntry.debit(account, amount, balanceAfter, ledgerReference, reference);
+                ? LedgerEntry.credit(account, amount, balanceAfter, ledgerReference, reference,
+                        customer.actorId(), customer.actorType(), CorrelationContext.getOrGenerate(), customer.source())
+                : LedgerEntry.debit(account, amount, balanceAfter, ledgerReference, reference,
+                        customer.actorId(), customer.actorType(), CorrelationContext.getOrGenerate(), customer.source());
 
         LedgerEntryResponse response;
         try {

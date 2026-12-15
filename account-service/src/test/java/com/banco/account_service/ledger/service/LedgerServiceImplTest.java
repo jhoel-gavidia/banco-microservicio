@@ -82,7 +82,7 @@ class LedgerServiceImplTest {
     @InjectMocks
     private LedgerServiceImpl ledgerService;
 
-    private final CustomerContext customer = new CustomerContext(CUSTOMER_ID, false, false);
+    private final CustomerContext customer = new CustomerContext(CUSTOMER_ID, CUSTOMER_ID, false, false);
 
     @AfterEach
     void tearDown() {
@@ -333,7 +333,7 @@ class LedgerServiceImplTest {
 
         ledgerService.deposit(
                 ACCOUNT_ID, BigDecimal.ONE, "EUR", REFERENCE, null, null,
-                new CustomerContext(CUSTOMER_ID, true, false)
+                new CustomerContext(CUSTOMER_ID, CUSTOMER_ID, true, false)
         );
 
         verify(accountRepository).findByIdForUpdate(ACCOUNT_ID);
@@ -347,7 +347,8 @@ class LedgerServiceImplTest {
         when(accountRepository.findByIdAndCustomerId(ACCOUNT_ID, CUSTOMER_ID))
                 .thenReturn(Optional.of(account));
         LedgerEntry entry = LedgerEntry.credit(
-                account, BigDecimal.ONE, BigDecimal.ONE, REFERENCE, REFERENCE
+                account, BigDecimal.ONE, BigDecimal.ONE, REFERENCE, REFERENCE,
+                CUSTOMER_ID, "USER", "corr-ledger", "API"
         );
         when(ledgerEntryRepository.findByAccountId(eq(ACCOUNT_ID), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(entry), PageRequest.of(0, 20), 1));
@@ -376,7 +377,7 @@ class LedgerServiceImplTest {
         when(ledgerEntryRepository.findByAccountId(eq(ACCOUNT_ID), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 100), 0));
 
-        ledgerService.getMovements(ACCOUNT_ID, new CustomerContext(CUSTOMER_ID, true, false), -1, 500);
+        ledgerService.getMovements(ACCOUNT_ID, new CustomerContext(CUSTOMER_ID, CUSTOMER_ID, true, false), -1, 500);
 
         verify(accountRepository).existsById(ACCOUNT_ID);
         verify(accountRepository, never()).findByIdAndCustomerId(any(UUID.class), any(UUID.class));
@@ -414,7 +415,8 @@ class LedgerServiceImplTest {
                     : entry.getUserReference();
             return new LedgerEntryResponse(
                     UUID.randomUUID(), ACCOUNT_ID, entry.getType(), entry.getAmount(),
-                    entry.getBalanceAfter(), userReference, entry.getReference(), Instant.now()
+                    entry.getBalanceAfter(), userReference, entry.getReference(),
+                    entry.getActorId(), entry.getActorType(), entry.getCorrelationId(), entry.getSource(), Instant.now()
             );
         });
     }
@@ -422,9 +424,20 @@ class LedgerServiceImplTest {
     private LedgerEntryResponse response(LedgerEntryType type, BigDecimal amount) {
         return new LedgerEntryResponse(
                 UUID.randomUUID(), ACCOUNT_ID, type, amount, amount, REFERENCE, REFERENCE,
-                Instant.now()
+                CUSTOMER_ID, "USER", "corr-ledger", "API", Instant.now()
+        );
+    }
+
+    private LedgerEntryResponse response(
+            LedgerEntryType type, BigDecimal amount, String reference, String technicalReference
+    ) {
+        return new LedgerEntryResponse(
+                UUID.randomUUID(), ACCOUNT_ID, type, amount, amount, reference, technicalReference,
+                CUSTOMER_ID, "USER", "corr-ledger", "API", Instant.now()
         );
     }
 }
+
+
 
 
