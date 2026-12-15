@@ -81,7 +81,7 @@ class ReceiptUploadServiceTest {
             protected void doRollback(org.springframework.transaction.support.DefaultTransactionStatus status) { }
         });
         service = new ReceiptUploadService(transferService, receiptRepository, fileValidator, properties, s3Client, leaseHeartbeat, tx);
-        when(leaseHeartbeat.start(any(UUID.class), any(UUID.class))).thenReturn(null);
+        org.mockito.Mockito.lenient().when(leaseHeartbeat.start(any(UUID.class), any(UUID.class))).thenReturn(null);
     }
 
     @Test
@@ -234,6 +234,18 @@ class ReceiptUploadServiceTest {
                 });
     }
 
+    @Test
+    void upload_whenReceiptLimitExceeded_rejectsBeforeValidation() {
+        mockTransfer();
+        when(receiptRepository.countByTransferId(TRANSFER_ID)).thenReturn(5L);
+
+        assertThatThrownBy(() -> service.upload(TRANSFER_ID, file(), new CustomerContext(CUSTOMER_ID, false)))
+                .isInstanceOf(com.banco.transfer_service.transfer.receipt.exception.ReceiptInvalidFileException.class)
+                .hasMessageContaining("limit exceeded");
+
+        org.mockito.Mockito.verifyNoInteractions(fileValidator, s3Client);
+    }
+
     private void mockTransfer() {
         when(transferService.getById(TRANSFER_ID, new CustomerContext(CUSTOMER_ID, false)))
                 .thenReturn(new TransferResponse(TRANSFER_ID, CUSTOMER_ID, UUID.randomUUID(), UUID.randomUUID(),
@@ -243,7 +255,7 @@ class ReceiptUploadServiceTest {
     private void mockValidatedFile() {
         when(fileValidator.validate(any(MultipartFile.class), any(Long.class)))
                 .thenReturn(new ReceiptFileValidator.ValidatedReceiptFile(
-                        "11".repeat(32), "application/pdf", "comprobante.pdf", 5
+                        "11".repeat(32), "application/pdf", "comprobante.pdf", "receipt-1111111111111111.pdf", 5
                 ));
     }
 

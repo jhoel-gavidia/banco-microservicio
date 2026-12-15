@@ -25,6 +25,8 @@ public interface TransferReceiptRepository extends JpaRepository<TransferReceipt
             UUID customerId
     );
 
+    long countByTransferId(UUID transferId);
+
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query(value = """
             WITH candidates AS (

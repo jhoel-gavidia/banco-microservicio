@@ -70,6 +70,8 @@ public class ReceiptS3Properties {
                 "upload.max-file-size cannot exceed 5MB");
         require(upload.maxAttempts >= 1 && upload.maxAttempts <= 3,
                 "upload.max-attempts must be between 1 and 3");
+        require(upload.maxFilesPerTransfer >= 1 && upload.maxFilesPerTransfer <= 20,
+                "upload.max-files-per-transfer must be between 1 and 20");
         require(positive(upload.leaseDuration), "upload.lease-duration must be positive");
         require(positive(upload.heartbeatInterval), "upload.heartbeat-interval must be positive");
         require(upload.heartbeatInterval.compareTo(upload.leaseDuration) < 0,
@@ -160,6 +162,7 @@ public class ReceiptS3Properties {
 
         private DataSize maxFileSize = DataSize.ofMegabytes(5);
         private int maxAttempts = 3;
+        private int maxFilesPerTransfer = 5;
         private Duration leaseDuration = Duration.ofMinutes(2);
         private Duration heartbeatInterval = Duration.ofSeconds(30);
         private Duration retryBackoff = Duration.ofSeconds(5);

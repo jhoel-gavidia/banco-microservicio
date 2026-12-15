@@ -172,6 +172,7 @@ transfer:
     upload:
       max-file-size: ${RECEIPT_MAX_FILE_SIZE:5MB}
       max-attempts: ${RECEIPT_MAX_ATTEMPTS:3}
+      max-files-per-transfer: ${RECEIPT_MAX_FILES_PER_TRANSFER:5}
       lease-duration: ${RECEIPT_LEASE_DURATION:2m}
       heartbeat-interval: ${RECEIPT_HEARTBEAT_INTERVAL:30s}
       retry-backoff: ${RECEIPT_RETRY_BACKOFF:5s}
