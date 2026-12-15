@@ -49,6 +49,22 @@ class CorrelationFilterTest {
     }
 
     @Test
+    void doFilter_whenHeaderIsMalicious_regeneratesSafeId() throws Exception {
+        String malicious = "bad\nvalue\r\nINJECTED: x";
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader(CorrelationContext.HEADER, malicious);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicReference<String> insideChain = new AtomicReference<>();
+
+        filter.doFilter(request, response, capture(insideChain));
+
+        String correlationId = response.getHeader(CorrelationContext.HEADER);
+        assertThat(correlationId).doesNotContain("\n").doesNotContain("\r");
+        assertThat(correlationId).matches("^[A-Za-z0-9._-]{1,128}$");
+        assertThat(insideChain.get()).isEqualTo(correlationId);
+    }
+
+    @Test
     void doFilter_whenChainFails_clearsContext() {
         FilterChain failingChain = (request, response) -> {
             assertThat(CorrelationContext.current()).isNotBlank();

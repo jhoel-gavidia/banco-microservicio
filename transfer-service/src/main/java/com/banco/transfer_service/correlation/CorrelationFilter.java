@@ -16,22 +16,15 @@ import java.util.UUID;
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class CorrelationFilter extends OncePerRequestFilter {
 
-    private static final int MAX_LENGTH = 128;
-
     @Override
     protected void doFilterInternal(
             HttpServletRequest request,
             HttpServletResponse response,
             FilterChain filterChain
     ) throws ServletException, IOException {
-        String correlationId = request.getHeader(CorrelationContext.HEADER);
-        if (correlationId == null || correlationId.isBlank()) {
+        String correlationId = CorrelationContext.sanitize(request.getHeader(CorrelationContext.HEADER));
+        if (correlationId == null) {
             correlationId = UUID.randomUUID().toString();
-        } else {
-            correlationId = correlationId.trim();
-            if (correlationId.length() > MAX_LENGTH) {
-                correlationId = correlationId.substring(0, MAX_LENGTH);
-            }
         }
 
         CorrelationContext.set(correlationId);
