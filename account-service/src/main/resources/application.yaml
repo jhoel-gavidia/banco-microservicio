@@ -64,6 +64,15 @@ outbox:
     batch-size: ${OUTBOX_RETENTION_BATCH_SIZE:500}
     purge-interval: ${OUTBOX_RETENTION_PURGE_INTERVAL:1h}
 
+idempotency:
+  retention:
+    enabled: ${IDEMPOTENCY_RETENTION_ENABLED:true}
+    ttl: ${IDEMPOTENCY_RETENTION_TTL:7d}
+    batch-size: ${IDEMPOTENCY_RETENTION_BATCH_SIZE:500}
+    purge-interval: ${IDEMPOTENCY_RETENTION_PURGE_INTERVAL:1h}
+  metrics:
+    refresh-interval: ${IDEMPOTENCY_METRICS_REFRESH_INTERVAL:60s}
+
 management:
   endpoints:
     web:

@@ -68,4 +68,30 @@ public interface TransferRepository extends JpaRepository<Transfer, UUID> {
 
     @Query("select min(t.updatedAt) from Transfer t where t.status = :status")
     Instant findOldestUpdatedAt(@Param("status") TransferStatus status);
+
+    @Modifying
+    @Transactional
+    @Query(value = """
+            UPDATE transfers
+            SET status = 'FAILED',
+                failure_reason = :reason,
+                next_attempt_at = NULL,
+                lease_owner = NULL,
+                lease_until = NULL,
+                updated_at = now()
+            WHERE id IN (
+                SELECT id FROM transfers
+                WHERE status = 'PENDING'
+                  AND created_at < :cutoff
+                  AND (lease_until IS NULL OR lease_until < :cutoff)
+                ORDER BY created_at ASC, id ASC
+                LIMIT :limit
+                FOR UPDATE SKIP LOCKED
+            )
+            """, nativeQuery = true)
+    int expirePending(
+            @Param("cutoff") Instant cutoff,
+            @Param("reason") String reason,
+            @Param("limit") int limit
+    );
 }

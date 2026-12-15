@@ -82,6 +82,15 @@ outbox:
     batch-size: ${OUTBOX_RETENTION_BATCH_SIZE:500}
     purge-interval: ${OUTBOX_RETENTION_PURGE_INTERVAL:1h}
 
+idempotency:
+  retention:
+    enabled: ${IDEMPOTENCY_RETENTION_ENABLED:true}
+    ttl: ${IDEMPOTENCY_RETENTION_TTL:7d}
+    batch-size: ${IDEMPOTENCY_RETENTION_BATCH_SIZE:500}
+    purge-interval: ${IDEMPOTENCY_RETENTION_PURGE_INTERVAL:1h}
+  metrics:
+    refresh-interval: ${IDEMPOTENCY_METRICS_REFRESH_INTERVAL:60s}
+
 account-service:
   base-url: ${ACCOUNT_SERVICE_BASE_URL:http://localhost:8081}
   connect-timeout: ${ACCOUNT_SERVICE_CONNECT_TIMEOUT:1s}
@@ -142,6 +151,12 @@ transfer:
     lease-duration: ${TRANSFER_ORCHESTRATOR_LEASE_DURATION:30s}
     stuck-threshold: ${TRANSFER_ORCHESTRATOR_STUCK_THRESHOLD:10m}
     metrics-refresh-interval: ${TRANSFER_ORCHESTRATOR_METRICS_REFRESH_INTERVAL:10s}
+  retention:
+    enabled: ${TRANSFER_RETENTION_ENABLED:true}
+    pending-ttl: ${TRANSFER_PENDING_TTL:24h}
+    batch-size: ${TRANSFER_RETENTION_BATCH_SIZE:100}
+    purge-interval: ${TRANSFER_RETENTION_PURGE_INTERVAL:10m}
+    metrics-refresh-interval: ${TRANSFER_RETENTION_METRICS_REFRESH_INTERVAL:60s}
   receipts:
     s3:
       bucket: ${RECEIPT_S3_BUCKET:banco-comprobantes-local}
