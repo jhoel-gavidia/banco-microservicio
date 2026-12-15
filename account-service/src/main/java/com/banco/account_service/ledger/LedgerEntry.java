@@ -51,6 +51,18 @@ public class LedgerEntry {
     @Column(name = "user_reference", length = 100)
     private String userReference;
 
+    @Column(name = "actor_id")
+    private UUID actorId;
+
+    @Column(name = "actor_type", length = 20)
+    private String actorType;
+
+    @Column(name = "correlation_id", length = 128)
+    private String correlationId;
+
+    @Column(name = "source", length = 20)
+    private String source;
+
     @org.hibernate.annotations.Generated(
             event = org.hibernate.generator.EventType.INSERT
     )
@@ -79,7 +91,11 @@ public class LedgerEntry {
             BigDecimal amount,
             BigDecimal balanceAfter,
             String reference,
-            String userReference
+            String userReference,
+            UUID actorId,
+            String actorType,
+            String correlationId,
+            String source
     ) {
         this.account = Objects.requireNonNull(account, "Account is required");
         this.type = Objects.requireNonNull(type, "Type is required");
@@ -87,6 +103,10 @@ public class LedgerEntry {
         this.balanceAfter = Objects.requireNonNull(balanceAfter, "Balance after is required");
         this.reference = Objects.requireNonNull(reference, "Reference is required");
         this.userReference = userReference;
+        this.actorId = actorId;
+        this.actorType = actorType;
+        this.correlationId = correlationId;
+        this.source = source;
 
         if (amount.signum() <= 0) {
             throw new IllegalArgumentException("Amount must be greater than zero");
@@ -104,10 +124,15 @@ public class LedgerEntry {
             BigDecimal amount,
             BigDecimal balanceAfter,
             String reference,
-            String userReference
+            String userReference,
+            UUID actorId,
+            String actorType,
+            String correlationId,
+            String source
     ) {
         return new LedgerEntry(
-                account, LedgerEntryType.CREDIT, amount, balanceAfter, reference, userReference
+                account, LedgerEntryType.CREDIT, amount, balanceAfter, reference, userReference,
+                actorId, actorType, correlationId, source
         );
     }
 
@@ -116,10 +141,15 @@ public class LedgerEntry {
             BigDecimal amount,
             BigDecimal balanceAfter,
             String reference,
-            String userReference
+            String userReference,
+            UUID actorId,
+            String actorType,
+            String correlationId,
+            String source
     ) {
         return new LedgerEntry(
-                account, LedgerEntryType.DEBIT, amount, balanceAfter, reference, userReference
+                account, LedgerEntryType.DEBIT, amount, balanceAfter, reference, userReference,
+                actorId, actorType, correlationId, source
         );
     }
 }

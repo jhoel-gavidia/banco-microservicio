@@ -109,7 +109,7 @@ class AccountServiceImplTest {
         stubMapper();
 
         AccountResponse response = accountService.getAccountById(
-                UUID.randomUUID(), new CustomerContext(CUSTOMER_ID, false, false)
+                UUID.randomUUID(), new CustomerContext(CUSTOMER_ID, CUSTOMER_ID, false, false)
         );
 
         assertThat(response.number()).isEqualTo(NUMBER);
@@ -122,7 +122,7 @@ class AccountServiceImplTest {
                 .thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> accountService.getAccountById(
-                accountId, new CustomerContext(CUSTOMER_ID, false, false)
+                accountId, new CustomerContext(CUSTOMER_ID, CUSTOMER_ID, false, false)
         ))
                 .isInstanceOf(AccountNotFoundException.class)
                 .hasMessageContaining(accountId.toString());
@@ -160,7 +160,7 @@ class AccountServiceImplTest {
         when(accountRepository.findById(accountId)).thenReturn(Optional.of(account));
         stubMapper();
 
-        accountService.getAccountById(accountId, new CustomerContext(CUSTOMER_ID, true, false));
+        accountService.getAccountById(accountId, new CustomerContext(CUSTOMER_ID, CUSTOMER_ID, true, false));
 
         verify(accountRepository).findById(accountId);
         verify(accountRepository, never()).findByIdAndCustomerId(any(UUID.class), any(UUID.class));
@@ -202,9 +202,11 @@ class AccountServiceImplTest {
                 .thenReturn(Optional.of(account));
         stubMapper();
 
-        accountService.getAccountById(accountId, new CustomerContext(CUSTOMER_ID, false, true));
+        accountService.getAccountById(accountId, new CustomerContext(CUSTOMER_ID, CUSTOMER_ID, false, true));
 
         verify(accountRepository).findByIdAndCustomerId(accountId, CUSTOMER_ID);
         verify(accountRepository, never()).findById(any(UUID.class));
     }
 }
+
+

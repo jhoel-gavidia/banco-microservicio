@@ -132,7 +132,7 @@ class IdempotencyConcurrencyIT extends PostgresIntegrationTest {
             try {
                 return ledgerService.deposit(
                         accountId, AMOUNT, null, REFERENCE, null, key,
-                        new CustomerContext(customerId, false, false)
+                        new CustomerContext(customerId, customerId, false, false)
                 );
             } catch (RuntimeException ex) {
                 return ex;

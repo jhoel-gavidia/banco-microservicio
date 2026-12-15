@@ -14,6 +14,10 @@ public record LedgerEntryResponse(
         BigDecimal balanceAfter,
         String reference,
         String technicalReference,
+        UUID actorId,
+        String actorType,
+        String correlationId,
+        String source,
         Instant createdAt
 ) {
 }

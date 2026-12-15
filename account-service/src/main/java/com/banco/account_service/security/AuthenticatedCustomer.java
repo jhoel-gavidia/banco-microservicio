@@ -28,8 +28,9 @@ public class AuthenticatedCustomer {
         // restricted to ACCOUNT_INTERNAL derive the owner from the account row
         // instead of trusting a caller-supplied header.
         UUID customerId = internal ? null : customerIdFromJwt(jwt);
+        UUID actorId = parseUuid(jwt.getSubject());
 
-        return new CustomerContext(customerId, admin, internal);
+        return new CustomerContext(customerId, actorId, admin, internal);
     }
 
     private boolean hasAuthority(Authentication authentication, String authority) {
@@ -47,6 +48,17 @@ public class AuthenticatedCustomer {
             return UUID.fromString(claim);
         } catch (IllegalArgumentException ex) {
             throw new MissingCustomerClaimException("JWT has an invalid customerId claim");
+        }
+    }
+
+    private UUID parseUuid(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return UUID.fromString(value);
+        } catch (IllegalArgumentException ex) {
+            return null;
         }
     }
 }

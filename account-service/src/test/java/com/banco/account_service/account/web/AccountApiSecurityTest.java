@@ -403,7 +403,9 @@ class AccountApiSecurityTest {
     private LedgerEntryResponse ledgerResponse() {
         return new LedgerEntryResponse(
                 UUID.randomUUID(), ACCOUNT_ID, com.banco.account_service.ledger.LedgerEntryType.CREDIT,
-                new BigDecimal("10.00"), new BigDecimal("10.00"), "DEP-1", "DEP-1", Instant.now()
+                new BigDecimal("10.00"), new BigDecimal("10.00"), "DEP-1", "DEP-1",
+                CUSTOMER_ID, "USER", "corr-test", "API", Instant.now()
         );
     }
 }
+
