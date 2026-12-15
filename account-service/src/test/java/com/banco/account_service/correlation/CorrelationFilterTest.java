@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
-import java.io.IOException;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -50,15 +49,35 @@ class CorrelationFilterTest {
     }
 
     @Test
-    void doFilter_whenHeaderIsTooLong_truncatesIt() throws Exception {
+    void doFilter_whenHeaderIsTooLong_regeneratesSafeId() throws Exception {
         String longId = "x".repeat(200);
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.addHeader(CorrelationContext.HEADER, longId);
         MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicReference<String> insideChain = new AtomicReference<>();
 
-        filter.doFilter(request, response, capture(new AtomicReference<>()));
+        filter.doFilter(request, response, capture(insideChain));
 
-        assertThat(response.getHeader(CorrelationContext.HEADER)).hasSize(128);
+        String correlationId = response.getHeader(CorrelationContext.HEADER);
+        assertThat(correlationId).isNotEqualTo(longId);
+        assertThat(correlationId).matches("^[A-Za-z0-9._-]{1,128}$");
+        assertThat(insideChain.get()).isEqualTo(correlationId);
+    }
+
+    @Test
+    void doFilter_whenHeaderIsMalicious_regeneratesSafeId() throws Exception {
+        String malicious = "bad\nvalue\r\nINJECTED: x";
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader(CorrelationContext.HEADER, malicious);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicReference<String> insideChain = new AtomicReference<>();
+
+        filter.doFilter(request, response, capture(insideChain));
+
+        String correlationId = response.getHeader(CorrelationContext.HEADER);
+        assertThat(correlationId).doesNotContain("\n").doesNotContain("\r");
+        assertThat(correlationId).matches("^[A-Za-z0-9._-]{1,128}$");
+        assertThat(insideChain.get()).isEqualTo(correlationId);
     }
 
     @Test

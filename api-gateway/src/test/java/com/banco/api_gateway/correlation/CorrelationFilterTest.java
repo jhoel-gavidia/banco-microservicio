@@ -55,10 +55,29 @@ class CorrelationFilterTest {
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.addHeader(HEADER, longId);
         MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicReference<HttpServletRequest> downstream = new AtomicReference<>();
 
-        filter.doFilter(request, response, (req, res) -> {
-        });
+        filter.doFilter(request, response, (req, res) -> downstream.set((HttpServletRequest) req));
 
-        assertThat(response.getHeader(HEADER)).hasSize(128);
+        String correlationId = response.getHeader(HEADER);
+        assertThat(correlationId).matches("^[A-Za-z0-9._-]{1,128}$");
+        assertThat(correlationId).isNotEqualTo(longId);
+        assertThat(downstream.get().getHeader(HEADER)).isEqualTo(correlationId);
+    }
+
+    @Test
+    void regeneratesWhenHeaderIsMalicious() throws Exception {
+        String malicious = "bad\nvalue\r\nINJECTED: x";
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader(HEADER, malicious);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicReference<HttpServletRequest> downstream = new AtomicReference<>();
+
+        filter.doFilter(request, response, (req, res) -> downstream.set((HttpServletRequest) req));
+
+        String correlationId = response.getHeader(HEADER);
+        assertThat(correlationId).doesNotContain("\n").doesNotContain("\r");
+        assertThat(correlationId).matches("^[A-Za-z0-9._-]{1,128}$");
+        assertThat(downstream.get().getHeader(HEADER)).isEqualTo(correlationId);
     }
 }
