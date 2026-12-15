@@ -4,20 +4,26 @@ import com.banco.transfer_service.transfer.receipt.exception.ReceiptInvalidFileE
 import org.springframework.stereotype.Component;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 
 @Component
 public class ReceiptFileValidator {
 
-    private static final int MAX_FILENAME = 255;
-    private static final int SNIFF_BYTES = 512;
+    private static final int MAX_FILENAME = 120;
+    private static final int SNIFF_BYTES = 8192;
+    private static final Set<String> SUSPICIOUS_PDF_TOKENS = Set.of(
+            "/js", "/javascript", "/aa", "/openaction", "/launch", "/embeddedfile", "/richmedia", "/xrefstream"
+    );
 
     public ValidatedReceiptFile validate(MultipartFile file, long maxFileSizeBytes) {
         if (file == null || file.isEmpty()) {
@@ -28,52 +34,51 @@ public class ReceiptFileValidator {
         }
 
         String sanitizedFilename = sanitizeFilename(file.getOriginalFilename());
-        DigestResult digestResult = digest(file);
+        DigestResult digestResult = digest(file, maxFileSizeBytes);
         if (digestResult.size() != file.getSize()) {
             throw new ReceiptInvalidFileException("Receipt file size could not be validated");
         }
 
-        DetectedContent detected = detect(digestResult.sniffed());
+        DetectedContent detected = detect(digestResult.bytes());
         if (detected == null) {
             throw new ReceiptInvalidFileException("Receipt file type is not supported");
         }
 
         String contentType = normalizeContentType(file.getContentType());
-        if (contentType != null && !detected.allowedClientContentTypes().contains(contentType)) {
+        if (contentType == null || !detected.allowedClientContentTypes().contains(contentType)) {
             throw new ReceiptInvalidFileException("Receipt content type does not match file content");
         }
 
-        String objectFilename = detected.extension() + "-" + sanitizedFilename;
+        validateStructure(detected, digestResult.bytes());
+
+        String storageFilename = "receipt-" + digestResult.sha256Hex().substring(0, 16) + "." + detected.extension();
         return new ValidatedReceiptFile(
                 digestResult.sha256Hex(),
                 detected.contentType(),
-                objectFilename,
+                sanitizedFilename,
+                storageFilename,
                 digestResult.size()
         );
     }
 
-    private DigestResult digest(MultipartFile file) {
+    private DigestResult digest(MultipartFile file, long maxFileSizeBytes) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] sniffed = new byte[SNIFF_BYTES];
-            int sniffedLength = 0;
+            ByteArrayOutputStream copy = new ByteArrayOutputStream((int) Math.min(file.getSize(), maxFileSizeBytes));
             long total = 0;
             try (InputStream raw = file.getInputStream();
                  DigestInputStream input = new DigestInputStream(raw, digest)) {
                 byte[] buffer = new byte[8192];
                 int read;
                 while ((read = input.read(buffer)) != -1) {
-                    if (sniffedLength < SNIFF_BYTES) {
-                        int toCopy = Math.min(read, SNIFF_BYTES - sniffedLength);
-                        System.arraycopy(buffer, 0, sniffed, sniffedLength, toCopy);
-                        sniffedLength += toCopy;
-                    }
                     total += read;
+                    if (total > maxFileSizeBytes) {
+                        throw new ReceiptInvalidFileException("Receipt file exceeds the allowed size");
+                    }
+                    copy.write(buffer, 0, read);
                 }
             }
-            byte[] sniffedBytes = new byte[sniffedLength];
-            System.arraycopy(sniffed, 0, sniffedBytes, 0, sniffedLength);
-            return new DigestResult(HexFormat.of().formatHex(digest.digest()), total, sniffedBytes);
+            return new DigestResult(HexFormat.of().formatHex(digest.digest()), total, copy.toByteArray());
         } catch (NoSuchAlgorithmException ex) {
             throw new IllegalStateException("SHA-256 is not available", ex);
         } catch (IOException ex) {
@@ -116,15 +121,67 @@ public class ReceiptFileValidator {
 
     private static DetectedContent detect(byte[] bytes) {
         if (isPdf(bytes)) {
-            return new DetectedContent("application/pdf", "pdf", java.util.Set.of("application/pdf"));
+            return new DetectedContent("application/pdf", "pdf", Set.of("application/pdf"));
         }
         if (isPng(bytes)) {
-            return new DetectedContent("image/png", "png", java.util.Set.of("image/png"));
+            return new DetectedContent("image/png", "png", Set.of("image/png"));
         }
         if (isJpeg(bytes)) {
-            return new DetectedContent("image/jpeg", "jpg", java.util.Set.of("image/jpeg", "image/jpg"));
+            return new DetectedContent("image/jpeg", "jpg", Set.of("image/jpeg", "image/jpg"));
         }
         return null;
+    }
+
+    private static void validateStructure(DetectedContent detected, byte[] bytes) {
+        switch (detected.extension()) {
+            case "pdf" -> validatePdf(bytes);
+            case "png" -> validatePng(bytes);
+            case "jpg" -> validateJpeg(bytes);
+            default -> throw new ReceiptInvalidFileException("Receipt file type is not supported");
+        }
+    }
+
+    private static void validatePdf(byte[] bytes) {
+        String header = new String(bytes, 0, Math.min(bytes.length, SNIFF_BYTES), StandardCharsets.ISO_8859_1).toLowerCase(Locale.ROOT);
+        String tail = new String(bytes, Math.max(0, bytes.length - SNIFF_BYTES), Math.min(bytes.length, SNIFF_BYTES), StandardCharsets.ISO_8859_1).toLowerCase(Locale.ROOT);
+        if (!tail.contains("%%eof")) {
+            throw new ReceiptInvalidFileException("Receipt PDF is malformed");
+        }
+        String full = header + "\n" + tail;
+        for (String token : SUSPICIOUS_PDF_TOKENS) {
+            if (full.contains(token)) {
+                throw new ReceiptInvalidFileException("Receipt PDF contains unsupported active content");
+            }
+        }
+        // basic polyglot guard: PDF must not also start as executable/archive signature
+        if (isPng(bytes) || isJpeg(bytes) || startsWith(bytes, new byte[] {'P', 'K', 3, 4}) || startsWith(bytes, new byte[] {0x7F, 'E', 'L', 'F'})) {
+            throw new ReceiptInvalidFileException("Receipt file content is ambiguous");
+        }
+    }
+
+    private static void validatePng(byte[] bytes) {
+        // PNG signature + IHDR chunk type at offset 12 and IEND marker present at end
+        if (bytes.length < 24) {
+            throw new ReceiptInvalidFileException("Receipt PNG is malformed");
+        }
+        if (!(bytes[12] == 'I' && bytes[13] == 'H' && bytes[14] == 'D' && bytes[15] == 'R')) {
+            throw new ReceiptInvalidFileException("Receipt PNG is malformed");
+        }
+        String tail = new String(bytes, Math.max(0, bytes.length - 32), Math.min(bytes.length, 32), StandardCharsets.ISO_8859_1);
+        if (!tail.contains("IEND")) {
+            throw new ReceiptInvalidFileException("Receipt PNG is malformed");
+        }
+    }
+
+    private static void validateJpeg(byte[] bytes) {
+        // JPEG SOI present (checked) and EOI marker at end
+        if (bytes.length < 4) {
+            throw new ReceiptInvalidFileException("Receipt JPEG is malformed");
+        }
+        int last = bytes.length - 1;
+        if (!((bytes[last - 1] & 0xFF) == 0xFF && (bytes[last] & 0xFF) == 0xD9)) {
+            throw new ReceiptInvalidFileException("Receipt JPEG is malformed");
+        }
     }
 
     private static boolean isPdf(byte[] bytes) {
@@ -151,16 +208,29 @@ public class ReceiptFileValidator {
                 && (bytes[2] & 0xFF) == 0xFF;
     }
 
-    private record DigestResult(String sha256Hex, long size, byte[] sniffed) {
+    private static boolean startsWith(byte[] bytes, byte[] prefix) {
+        if (bytes.length < prefix.length) {
+            return false;
+        }
+        for (int i = 0; i < prefix.length; i++) {
+            if (bytes[i] != prefix[i]) {
+                return false;
+            }
+        }
+        return true;
     }
 
-    private record DetectedContent(String contentType, String extension, java.util.Set<String> allowedClientContentTypes) {
+    private record DigestResult(String sha256Hex, long size, byte[] bytes) {
+    }
+
+    private record DetectedContent(String contentType, String extension, Set<String> allowedClientContentTypes) {
     }
 
     public record ValidatedReceiptFile(
             String sha256Hex,
             String contentType,
             String originalFilename,
+            String storageFilename,
             long sizeBytes
     ) {
     }

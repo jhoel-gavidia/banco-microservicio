@@ -51,13 +51,14 @@ public class ReceiptUploadService {
 
     public ReceiptResponse upload(UUID transferId, MultipartFile file, CustomerContext customer) {
         TransferResponse transfer = transferService.getById(transferId, customer);
+        enforceReceiptLimit(transfer.id());
         ReceiptFileValidator.ValidatedReceiptFile validated = fileValidator.validate(
                 file, properties.getUpload().getMaxFileSize().toBytes()
         );
 
         UUID receiptId = UUID.randomUUID();
         UUID leaseOwner = UUID.randomUUID();
-        String objectKey = objectKey(transfer.id(), receiptId, validated.originalFilename());
+        String objectKey = objectKey(transfer.id(), receiptId, validated.storageFilename());
 
         TransferReceipt receipt = createPending(receiptId, transfer, validated, objectKey, leaseOwner);
 
@@ -138,6 +139,16 @@ public class ReceiptUploadService {
             );
             return receiptRepository.saveAndFlush(pending);
         });
+    }
+
+    private void enforceReceiptLimit(UUID transferId) {
+        long count = inTx(() -> receiptRepository.countByTransferId(transferId));
+        int max = properties.getUpload().getMaxFilesPerTransfer();
+        if (count >= max) {
+            throw new com.banco.transfer_service.transfer.receipt.exception.ReceiptInvalidFileException(
+                    "Receipt limit exceeded for transfer (max " + max + ")"
+            );
+        }
     }
 
     private ReceiptResponse toResponseOrThrow(TransferReceipt current, UploadResult result) {
