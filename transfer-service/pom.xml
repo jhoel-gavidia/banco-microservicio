@@ -17,7 +17,7 @@
 		<java.version>21</java.version>
 		<mapstruct.version>1.6.3</mapstruct.version>
 		<resilience4j.version>2.4.0</resilience4j.version>
-		<aws.sdk.version>2.60.4</aws.sdk.version>
+		<aws.sdk.version>2.61.4</aws.sdk.version>
 		<jna.version>5.19.1</jna.version>
 		<testcontainers.version>2.0.5</testcontainers.version>
 	</properties>
